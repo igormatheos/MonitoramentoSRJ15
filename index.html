@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Monitoramento Last Mile - SRJ15</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+  <div id="loginScreen" class="login-wrapper">
+    <div class="login-card">
+      <div class="login-brand">
+        <span class="badge-station">SRJ15</span>
+        <h1>MONITORAMENTO LAST MILE</h1>
+        <p>Central Operacional & Gestao de Insucessos</p>
+      </div>
+      <form id="loginForm">
+        <label>E-mail de acesso</label>
+        <input type="email" id="loginEmail" placeholder="seu.email@exemplo.com" required />
+        <label>Senha</label>
+        <input type="password" id="loginPassword" placeholder="********" required />
+        <button type="submit" class="btn btn-primary btn-block" id="btnLogin">Entrar no Sistema</button>
+        <div id="loginError" class="error-msg hidden"></div>
+      </form>
+    </div>
+  </div>
+
+  <div id="appContainer" class="hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="station-pill">SRJ15</div>
+        <div>
+          <div class="topbar-title">MONITORAMENTO LAST MILE <span class="role-badge" id="userRoleBadge">GESTAO</span></div>
+          <div class="topbar-sub" id="syncStatusBar">Aguardando sincronizacao...</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btnColarRotas" class="btn btn-yellow admin-only">Colar Rotas ML</button>
+        <button id="btnSyncAgora" class="btn btn-green admin-only">Sync Base Teste</button>
+        <button id="btnExportarExcel" class="btn btn-dark">Exportar Excel</button>
+        <div class="clock-box">
+          <div id="relogioHora">--:--:--</div>
+          <div id="relogioData">--/--/----</div>
+        </div>
+        <button id="btnSair" class="btn btn-outline-light">Sair</button>
+      </div>
+    </header>
+
+    <nav class="main-nav">
+      <button class="nav-tab active" data-tab="tabDashboard">Grid & Monitoramento</button>
+      <button class="nav-tab" data-tab="tabPacotes">Pacotes & Tratativas</button>
+      <button class="nav-tab admin-only" data-tab="tabCobrancas">Central de Cobrancas (WhatsApp)</button>
+      <button class="nav-tab admin-only" data-tab="tabAprovacoes">Aprovacoes Nao Revertido <span id="badgePendentesAprov" class="counter-pill">0</span></button>
+      <button class="nav-tab" data-tab="tabHistorico">Historico & Auditoria</button>
+      <button class="nav-tab admin-only" data-tab="tabAdmin">Usuarios & Parametros</button>
+    </nav>
+
+    <section class="filters-bar">
+      <div class="filter-group"><label>Data</label><input type="date" id="filtroData" /></div>
+      <div class="filter-group"><label>Ciclo</label><select id="filtroCiclo"><option value="">Todos</option><option value="AM1">AM1</option><option value="PM1">PM1</option></select></div>
+      <div class="filter-group" id="grupoFiltroTransp"><label>Transportadora</label><select id="filtroTransportadora"><option value="">Todas as transportadoras</option></select></div>
+      <div class="filter-group"><label>Situacao Pacote</label><select id="filtroSituacao"><option value="">Todas</option><option value="Nova falha">Nova falha</option><option value="Aguardando retorno">Aguardando retorno</option><option value="Em tratativa">Em tratativa</option><option value="Reversão alinhada">Reversao alinhada</option><option value="Revertido">Revertido</option><option value="Não Revertido">Nao Revertido</option></select></div>
+      <div class="filter-group filter-search"><label>Buscar Rota / Motorista / ID Pacote</label><input type="text" id="filtroBusca" placeholder="Ex: G4_AM1, 48707892333, Elber..." /></div>
+      <button id="btnLimparFiltros" class="btn btn-light">Limpar</button>
+    </section>
+
+    <main class="content-area">
+      <div id="tabDashboard" class="tab-panel active">
+        <div class="kpi-grid">
+          <div class="kpi-card kpi-highlight">
+            <div class="kpi-header"><span>DS REAL - SRJ15</span><span class="kpi-tag" id="tagMetaDs">Meta 98,0%</span></div>
+            <div class="kpi-big" id="kpiDsReal">0,00%</div>
+            <div class="kpi-sub" id="kpiDsSub">0 de 0 entregues</div>
+            <div class="progress-bar"><div class="progress-fill" id="barDsReal" style="width: 0%"></div></div>
+          </div>
+          <div class="kpi-card"><div class="kpi-title">DS POSSIVEL (TETO)</div><div class="kpi-val text-green" id="kpiDsPossivel">0,00%</div><div class="kpi-sub">Se reverter falhas abertas</div></div>
+          <div class="kpi-card"><div class="kpi-title">ROTAS MONITORADAS</div><div class="kpi-val text-blue" id="kpiTotalRotas">0</div><div class="kpi-sub" id="kpiRotasFalhaSub">0 com falha • 0 Ambulancia</div></div>
+          <div class="kpi-card"><div class="kpi-title">STEM OUT MEDIO & ORH</div><div class="kpi-val text-amber" id="kpiStemOutMedio">00:00 h</div><div class="kpi-sub" id="kpiOrhMetaSub">0 finalizadas &lt; 08:40h</div></div>
+          <div class="kpi-card"><div class="kpi-title">ENTREGUES / PENDENTES</div><div class="kpi-val"><span class="text-green" id="kpiEntregues">0</span> / <span class="text-muted" id="kpiPendentes">0</span></div><div class="kpi-sub" id="kpiTotalPacotesSub">Total: 0 pacotes</div></div>
+          <div class="kpi-card"><div class="kpi-title">FALHAS REGISTRADAS</div><div class="kpi-val text-red" id="kpiTotalFalhas">0</div><div class="kpi-sub" id="kpiNovasFalhasSub">0 novas falhas</div></div>
+          <div class="kpi-card"><div class="kpi-title">EM TRATATIVA / ALINHADA</div><div class="kpi-val text-amber"><span id="kpiEmTratativa">0</span> / <span id="kpiRevAlinhada">0</span></div><div class="kpi-sub" id="kpiAguardandoRetSub">0 aguardando retorno</div></div>
+          <div class="kpi-card"><div class="kpi-title">REVERTIDOS / NAO REV.</div><div class="kpi-val"><span class="text-green" id="kpiRevertidos">0</span> / <span class="text-dark" id="kpiNaoRevertidos">0</span></div><div class="kpi-sub" id="kpiAguardAprovSub">0 aguardando aprovacao</div></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-card-header"><h2>DESEMPENHO & RANKING POR TRANSPORTADORA</h2></div>
+          <div class="table-responsive"><table class="data-table" id="tabelaTransportadoras"><thead><tr><th>Transportadora</th><th>Rotas</th><th>Pacotes</th><th>Entregues</th><th>Pendentes</th><th>Falhas</th><th>% Falha</th><th>Revertidos</th><th>Nao Rev.</th><th>% Reversao</th><th>DS Real</th><th>Acoes</th></tr></thead><tbody></tbody></table></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-card-header"><h2>GRID DE ROTAS & OCORRENCIAS</h2><span class="subtitle">Clique em uma rota para expandir os pacotes</span></div>
+          <div class="table-responsive"><table class="data-table" id="tabelaRotas"><thead><tr><th>Rota</th><th>Transportadora</th><th>Motorista</th><th>Placa</th><th>Entregues</th><th>Pendentes</th><th>Falhas</th><th>OZH / ORH / Stem</th><th>DS Rota</th><th>Situacao</th><th>Acoes</th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </div>
+
+      <div id="tabPacotes" class="tab-panel"><div class="panel-card"><div class="panel-card-header"><h2>GESTAO DE PACOTES COM INSUCESSO</h2></div><div class="table-responsive"><table class="data-table" id="tabelaPacotes"><thead><tr><th>Data</th><th>Rota</th><th>ID do Pacote</th><th>Motivo</th><th>Motorista / Placa</th><th>Transportadora</th><th>Situacao Atual</th><th>Acoes</th></tr></thead><tbody></tbody></table></div></div></div>
+      <div id="tabCobrancas" class="tab-panel"><div class="panel-card"><div class="panel-card-header"><h2>CENTRAL DE COBRANCAS AGRUPADAS POR ROTA</h2></div><div id="listaCobrancasAgrupadas" class="cobrancas-grid"></div></div><div class="panel-card"><div class="panel-card-header"><h2>HISTORICO DE COBRANCAS GERADAS</h2></div><div class="table-responsive"><table class="data-table" id="tabelaHistoricoCobrancas"><thead><tr><th>Data / Hora</th><th>Transportadora</th><th>Rota</th><th>Qtd Pacotes</th><th>Gerado por</th><th>Status</th><th>Ver Texto</th></tr></thead><tbody></tbody></table></div></div></div>
+      <div id="tabAprovacoes" class="tab-panel"><div class="panel-card"><div class="panel-card-header"><h2>SOLICITACOES DE "NAO REVERTIDO" AGUARDANDO APROVACAO</h2></div><div id="listaAprovacoesPendentes" class="aprovacoes-list"></div></div></div>
+      <div id="tabHistorico" class="tab-panel"><div class="panel-card"><div class="panel-card-header"><h2>LOG DE AUDITORIA & HISTORICO DE EVENTOS</h2></div><div class="table-responsive"><table class="data-table" id="tabelaHistorico"><thead><tr><th>Data / Hora</th><th>ID Pacote</th><th>Rota</th><th>Transportadora</th><th>Evento</th><th>De -> Para</th><th>Responsavel</th><th>Justificativa / Observacoes</th></tr></thead><tbody></tbody></table></div></div></div>
+
+      <div id="tabAdmin" class="tab-panel">
+        <div class="admin-grid">
+          <div class="panel-card"><div class="panel-card-header"><h2>CADASTRAR ACESSO DE TRANSPORTADORA / GESTAO</h2></div>
+            <form id="formNovoUsuario" class="admin-form">
+              <label>Nome Completo</label><input type="text" id="cadNome" required />
+              <label>E-mail de Login</label><input type="email" id="cadEmail" required />
+              <label>Senha Inicial (min. 6 caracteres)</label><input type="password" id="cadSenha" minlength="6" required />
+              <label>Perfil de Acesso</label><select id="cadRole"><option value="transportadora">Transportadora (Acesso isolado)</option><option value="admin_srj15">Administrador Gestao SRJ15</option></select>
+              <div id="cadGrupoTransp"><label>Transportadora Vinculada</label><select id="cadTransportadora"></select></div>
+              <button type="submit" class="btn btn-primary">Criar Usuario</button>
+              <div id="cadFeedback" class="feedback-msg hidden"></div>
+            </form>
+          </div>
+          <div class="panel-card"><div class="panel-card-header"><h2>PARAMETROS DO SISTEMA</h2></div>
+            <div class="admin-form">
+              <label>Link CSV Publicado da Aba "Base teste"</label><input type="text" id="paramCsvUrl" value="https://docs.google.com/spreadsheets/d/e/2PACX-1vR2_POOv16BSoK5vzw28ooMo0gfamIUvMuVCoADN5eXXPUNVXm_WD6MFJv1Df2ulxqNT1s4OwZBEQQc/pub?gid=521732410&single=true&output=csv" />
+              <label>Meta DS Real (%)</label><input type="number" step="0.1" id="paramMetaDs" value="98.0" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div id="modalTratativa" class="modal hidden"><div class="modal-content"><div class="modal-header"><h3>Atualizar Tratativa do Pacote</h3><button class="modal-close" onclick="fecharModal('modalTratativa')">&times;</button></div>
+    <form id="formTratativa">
+      <input type="hidden" id="tratPacoteId" /><input type="hidden" id="tratRota" /><input type="hidden" id="tratTransp" /><input type="hidden" id="tratSituacaoAnterior" />
+      <div class="info-box" id="tratPacoteResumo"></div>
+      <label>Nova Situacao Operacional</label>
+      <select id="tratNovaSituacao" required><option value="Em tratativa">Em tratativa</option><option value="Reversão alinhada">Reversao alinhada (Contato feito / Aguardando baixa)</option><option value="Revertido">Revertido (Entregue)</option><option value="Não Revertido">Solicitar Nao Revertido (Exige aprovacao)</option></select>
+      <div id="grupoJustificativaNaoRev" class="hidden"><label>Justificativa Obrigatoria *</label><select id="tratJustificativa"></select></div>
+      <label>Observacoes Detalhadas * (minimo 10 caracteres)</label><textarea id="tratObservacoes" rows="4" required></textarea>
+      <div class="modal-footer"><button type="button" class="btn btn-light" onclick="fecharModal('modalTratativa')">Cancelar</button><button type="submit" class="btn btn-primary">Registrar</button></div>
+    </form>
+  </div></div>
+
+  <div id="modalColarRotas" class="modal hidden"><div class="modal-content"><div class="modal-header"><h3>Importar Rotas da Tela Geral do Logistics</h3><button class="modal-close" onclick="fecharModal('modalColarRotas')">&times;</button></div>
+    <p class="modal-desc">Na tela geral do <b>Monitoramento Last Mile (SRJ15)</b>, aperte <b>Ctrl + A</b> e <b>Ctrl + C</b>, e cole aqui abaixo:</p>
+    <textarea id="textoColadoLogistics" rows="8"></textarea>
+    <div class="modal-footer"><button type="button" class="btn btn-light" onclick="fecharModal('modalColarRotas')">Cancelar</button><button type="button" id="btnProcessarColagem" class="btn btn-green">Processar & Atualizar Rotas</button></div>
+  </div></div>
+
+  <div id="modalWhatsapp" class="modal hidden"><div class="modal-content"><div class="modal-header"><h3 id="wppModalTitle">Report de Cobranca - WhatsApp</h3><button class="modal-close" onclick="fecharModal('modalWhatsapp')">&times;</button></div>
+    <textarea id="wppTextoGerado" rows="12" readonly></textarea>
+    <div class="modal-footer"><button type="button" class="btn btn-light" onclick="fecharModal('modalWhatsapp')">Fechar</button><button type="button" id="btnCopiarWppConfirmar" class="btn btn-green">Copiar Mensagem e Registrar</button></div>
+  </div></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
