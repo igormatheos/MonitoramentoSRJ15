@@ -1,0 +1,1232 @@
+const SUPABASE_URL = "https://ntfzklmztvqvzmhgfkex.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_jnUnVfOJlHi18NwMPND7aQ_BZ5Ei_4M";
+const DEFAULT_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vR2_POOv16BSoK5vzw28ooMo0gfamIUvMuVCoADN5eXXPUNVXm_WD6MFJv1Df2ulxqNT1s4OwZBEQQc/pub?gid=521732410&single=true&output=csv";
+const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+let currentUser = null;
+let currentProfile = null;
+let state = { rotas: [], pacotes: [], historico: [], tratativas: [], cobrancas: [], transportadoras: [], parametros: {} };
+let syncIntervalId = null;
+let cobrancaAtualModal = null;
+
+document.addEventListener("DOMContentLoaded", async () => {
+  iniciarRelogio();
+  configurarEventosUI();
+  document.getElementById("filtroData").value = obterDataHojeISO();
+  const { data: { session } } = await supabaseClient.auth.getSession();
+  if (session) await carregarSessaoUsuario(session.user);
+});
+
+function iniciarRelogio() {
+  const atualizar = () => {
+    const a = new Date();
+    document.getElementById("relogioHora").innerText = a.toLocaleTimeString("pt-BR");
+    document.getElementById("relogioData").innerText = a.toLocaleDateString("pt-BR");
+  };
+  atualizar();
+  setInterval(atualizar, 1000);
+}
+
+document.getElementById("loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const email = document.getElementById("loginEmail").value.trim();
+  const password = document.getElementById("loginPassword").value;
+  const errEl = document.getElementById("loginError");
+  errEl.classList.add("hidden");
+  const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+  if (error) {
+    errEl.innerText = "Falha no login: " + error.message;
+    errEl.classList.remove("hidden");
+    return;
+  }
+  await carregarSessaoUsuario(data.user);
+});
+async function carregarSessaoUsuario(user) {
+  currentUser = user;
+  const { data: perfil, error } = await supabaseClient.from("perfis_usuarios").select("*").eq("id", user.id).single();
+  if (error || !perfil) { alert("Usuario sem perfil vinculado."); await supabaseClient.auth.signOut(); return; }
+  currentProfile = perfil;
+  document.getElementById("loginScreen").classList.add("hidden");
+  document.getElementById("appContainer").classList.remove("hidden");
+  const isAdmin = perfil.role === "admin_srj15";
+  document.getElementById("userRoleBadge").innerText = isAdmin ? "GESTAO SRJ15 (" + perfil.nome_completo + ")" : perfil.transportadora_nome.toUpperCase() + " (" + perfil.nome_completo + ")";
+  document.querySelectorAll(".admin-only").forEach(el => el.classList.toggle("hidden", !isAdmin));
+  if (!isAdmin) { document.getElementById("grupoFiltroTransp").classList.add("hidden"); document.getElementById("syncStatusBar").innerText = "Acesso isolado: " + perfil.transportadora_nome; }
+  await carregarTodosDados();
+  if (isAdmin) {
+    await sincronizarBaseTesteCSV();
+    if (syncIntervalId) clearInterval(syncIntervalId);
+    syncIntervalId = setInterval(sincronizarBaseTesteCSV, 60000);
+  }
+}
+
+document.getElementById("btnSair").addEventListener("click", async () => { if (syncIntervalId) clearInterval(syncIntervalId); await supabaseClient.auth.signOut(); location.reload(); });
+function quebrarLinhasTexto(t) { return t.split(String.fromCharCode(10)).map(l => l.replace(String.fromCharCode(13), "")); }
+function dividirLinhaCsv(linha) {
+  const res = []; let cur = ""; let inQ = false;
+  for (let i = 0; i < linha.length; i++) {
+    const ch = linha[i];
+    if (ch === '"') inQ = !inQ; else if (ch === "," && !inQ) { res.push(cur.trim()); cur = ""; } else cur += ch;
+  }
+  res.push(cur.trim()); return res;
+}
+async function sincronizarBaseTesteCSV() {
+  if (currentProfile?.role !== "admin_srj15") return;
+  const statusEl = document.getElementById("syncStatusBar");
+  statusEl.innerText = "Sincronizando Base Teste...";
+  try {
+    const csvUrl = state.parametros.CSV_URL || DEFAULT_CSV_URL;
+    const resp = await fetch(csvUrl + "&_t=" + Date.now());
+    if (!resp.ok) throw new Error("Nao foi possivel ler o CSV.");
+    const pacotesPlanilha = parsearCsvBaseTeste(await resp.text(), obterDataHojeISO());
+    const mapEx = {};
+    state.pacotes.forEach(p => { mapEx[p.id_pacote] = p; });
+    const novos = [];
+    const hist = [];
+    pacotesPlanilha.forEach(p => {
+      if (!mapEx[p.id_pacote]) {
+        novos.push({ id_pacote: p.id_pacote, data_ocorrencia: p.data_ocorrencia, rota: p.rota, ordem: "-", motivo: p.motivo, motorista: p.motorista, placa: p.placa, transportadora: p.transportadora, situacao: "Nova falha" });
+        hist.push({ id_pacote: p.id_pacote, rota: p.rota, transportadora: p.transportadora, evento: "Nova falha identificada", situacao_anterior: "-", situacao_nova: "Nova falha", funcionario_responsavel: "Sync Automatico", observacoes: "Motivo: " + p.motivo });
+      }
+    });
+    if (novos.length > 0) {
+      await supabaseClient.from("pacotes").upsert(novos, { onConflict: "id_pacote" });
+      await supabaseClient.from("historico").insert(hist);
+      await carregarTodosDados();
+    }
+    statusEl.innerText = "Sincronizado (" + new Date().toLocaleTimeString("pt-BR") + ") | Base Teste: " + pacotesPlanilha.length + " registros (+" + novos.length + " novos)";
+  } catch (err) {
+    statusEl.innerText = "Base Teste: " + err.message + " (Funciona no GitHub Pages)";
+  }
+}
+
+function parsearCsvBaseTeste(csv, dataHojeISO) {
+  const linhas = quebrarLinhasTexto(csv).filter(l => l.trim().length > 0);
+  const mapaUnico = new Map();
+  for (let i = 1; i < linhas.length; i++) {
+    const cols = dividirLinhaCsv(linhas[i]);
+    if (cols.length < 7) continue;
+    const idPacote = (cols[2] || "").replace("#", "").trim();
+    if (!idPacote || isNaN(Number(idPacote))) continue;
+    const rotaCurta = (cols[1] || "").includes("·") ? cols[1].split("·")[0].trim() : (cols[1] || "");
+    const pD = (cols[0] || "").split("/");
+    const dataISO = pD.length === 3 ? pD[2] + "-" + pD[1].padStart(2, "0") + "-" + pD[0].padStart(2, "0") : dataHojeISO;
+    mapaUnico.set(idPacote, { id_pacote: idPacote, data_ocorrencia: dataISO, rota: rotaCurta, placa: cols[3] || "", motorista: cols[4] || "", transportadora: normalizarTransportadora(cols[5] || ""), motivo: cols[6] || "" });
+  }
+  return Array.from(mapaUnico.values());
+}
+document.getElementById("btnProcessarColagem").addEventListener("click", async () => {
+  const texto = document.getElementById("textoColadoLogistics").value;
+  if (!texto.trim()) return;
+  const hojeISO = obterDataHojeISO();
+  const linhas = quebrarLinhasTexto(texto).map(l => l.trim()).filter(Boolean);
+  const indicesRotas = [];
+  for (let i = 0; i < linhas.length; i++) {
+    const l = linhas[i].toLowerCase();
+    if (linhas[i].includes("· #") || l === "rota não planejada" || l === "rota nao planejada") indicesRotas.push(i);
+  }
+  const mapaRotas = new Map();
+  let contAmb = 0;
+  for (let k = 0; k < indicesRotas.length; k++) {
+    const inicio = indicesRotas[k];
+    const fim = k + 1 < indicesRotas.length ? indicesRotas[k + 1] : linhas.length;
+    const blocoLinhas = linhas.slice(inicio, fim);
+    const blocoTexto = blocoLinhas.join(" | ");
+    const linhaTitulo = blocoLinhas[0];
+    const isAmb = linhaTitulo.toLowerCase().includes("planejada") || !linhaTitulo.includes("· #");
+
+    let transpBruta = ""; let placa = "";
+    const idxPonto = blocoLinhas.findIndex((l, idx) => idx > 0 && idx < 6 && l === "·");
+    if (idxPonto > 0) { transpBruta = blocoLinhas[idxPonto - 1] || ""; placa = blocoLinhas[idxPonto + 1] || ""; }
+    else if (blocoLinhas[1] && blocoLinhas[1].includes("·")) { const pT = blocoLinhas[1].split("·").map(s => s.trim()); transpBruta = pT[0] || ""; placa = pT[1] || ""; }
+    const transportadora = normalizarTransportadora(transpBruta);
+
+    let rotaCodigo = ""; let ciclo = "";
+    if (isAmb) { contAmb++; rotaCodigo = "AMB_" + (placa || contAmb); ciclo = "AMBULANCIA"; }
+    else { rotaCodigo = linhaTitulo.split("· #")[0].trim().toUpperCase(); ciclo = rotaCodigo.includes("_") ? rotaCodigo.split("_")[1] : ""; }
+
+    let motorista = "";
+    const idxSrj = blocoLinhas.findIndex(l => l.startsWith("SRJ15"));
+    if (idxSrj !== -1) {
+      for (let j = idxSrj + 1; j < Math.min(blocoLinhas.length, idxSrj + 5); j++) {
+        const cand = blocoLinhas[j];
+        if (cand !== "·" && cand !== "AM1" && cand !== "PM1" && cand !== "MLP") { motorista = cand; break; }
+      }
+    }
+
+    const linhaResumo = blocoLinhas.find(l => l.includes("pendente") && l.includes("bem-sucedido")) || blocoTexto;
+    const pend = extrairNumeroAntesDe(linhaResumo, "pendente");
+    const fal = extrairNumeroAntesDe(linhaResumo, "com falha");
+    const ent = extrairNumeroAntesDe(linhaResumo, "bem-sucedido");
+    const total = pend + fal + ent;
+    const ds = total > 0 ? Number(((ent / total) * 100).toFixed(2)) : 0;
+
+    const ozhMin = extrairHorarioBloco(blocoLinhas, "OZH");
+    const orhMin = extrairHorarioBloco(blocoLinhas, "ORH");
+    const stemOutMin = (orhMin > 0 && ozhMin > 0 && orhMin >= ozhMin) ? (orhMin - ozhMin) : 0;
+    const situacaoOp = (blocoTexto.toLowerCase().includes("finalizada") || blocoTexto.toLowerCase().includes("conclu")) ? "Finalizada" : "Em andamento";
+
+    mapaRotas.set(rotaCodigo, {
+      data_leitura: hojeISO, base: "SRJ15", rota: rotaCodigo, ciclo, transportadora, motorista, placa,
+      total_pacotes: total, entregues: ent, pendentes: pend, falhas: fal, ds_rota: ds,
+      situacao_operacional: situacaoOp, ozh_min: ozhMin, orh_min: orhMin, stem_out_min: stemOutMin,
+      is_ambulancia: isAmb, ultima_atualizacao: new Date().toISOString()
+    });
+  }
+  const rotasExtraidas = Array.from(mapaRotas.values());
+  if (rotasExtraidas.length === 0) { alert("Nenhuma rota identificada."); return; }
+  const { error } = await supabaseClient.from("rotas").upsert(rotasExtraidas, { onConflict: "data_leitura,base,rota" });
+  if (error) { alert("Erro ao salvar rotas: " + error.message); return; }
+  fecharModal("modalColarRotas");
+  document.getElementById("textoColadoLogistics").value = "";
+  await carregarTodosDados();
+  const qtdAmb = rotasExtraidas.filter(r => r.is_ambulancia).length;
+  alert("Sucesso! " + rotasExtraidas.length + " rotas processadas (" + qtdAmb + " Ambulancia).");
+});
+
+function extrairNumeroAntesDe(texto, palavra) {
+  const idx = texto.toLowerCase().indexOf(palavra.toLowerCase());
+  if (idx === -1) return 0;
+  const partes = texto.slice(Math.max(0, idx - 12), idx).replace(",", " ").trim().split(" ").filter(Boolean);
+  const num = parseInt(partes[partes.length - 1], 10);
+  return isNaN(num) ? 0 : num;
+}
+
+function extrairHorarioBloco(linhas, label) {
+  const idx = linhas.findIndex(l => l.toUpperCase() === label);
+  if (idx === -1) return 0;
+  for (let i = idx + 1; i < Math.min(linhas.length, idx + 6); i++) {
+    const l = linhas[i].replace("h", "").trim();
+    if (l.includes(":") && l.length <= 5) {
+      const p = l.split(":");
+      if (!isNaN(parseInt(p[0], 10)) && !isNaN(parseInt(p[1], 10))) return parseInt(p[0], 10) * 60 + parseInt(p[1], 10);
+    }
+  }
+  return 0;
+}
+async function carregarTodosDados() {
+  const [resRotas, resPacotes, resHist, resTrat, resCobr, resTransp, resParam] = await Promise.all([
+    supabaseClient.from("rotas").select("*").order("falhas", { ascending: false }),
+    supabaseClient.from("pacotes").select("*").order("atualizado_em", { ascending: false }),
+    supabaseClient.from("historico").select("*").order("data_hora", { ascending: false }).limit(300),
+    supabaseClient.from("tratativas").select("*").order("data_hora_registro", { ascending: false }),
+    supabaseClient.from("cobrancas").select("*").order("data_hora", { ascending: false }).limit(100),
+    supabaseClient.from("transportadoras").select("*").order("nome"),
+    supabaseClient.from("parametros").select("*")
+  ]);
+  state.rotas = resRotas.data || []; state.pacotes = resPacotes.data || []; state.historico = resHist.data || [];
+  state.tratativas = resTrat.data || []; state.cobrancas = resCobr.data || []; state.transportadoras = resTransp.data || [];
+  (resParam.data || []).forEach(p => { state.parametros[p.chave] = p.valor; });
+  popularSelectsTransportadoras(); renderizarTudo();
+}
+
+let sortTransp = { campo: "ds", direcao: "asc" };
+
+function popularSelectsTransportadoras() {
+  const selFiltro = document.getElementById("filtroTransportadora");
+  const selCad = document.getElementById("cadTransportadora");
+  const valorAtual = selFiltro.value;
+  const setNomes = new Set([
+    ...state.transportadoras.map(t => t.nome),
+    ...state.rotas.map(r => r.transportadora),
+    ...state.pacotes.map(p => p.transportadora)
+  ]);
+  const listaNomes = Array.from(setNomes)
+    .filter(n => n && n !== "Nao identificada").sort();
+
+  selFiltro.innerHTML = '<option value="">Todas as transportadoras</option>';
+  selCad.innerHTML = "";
+  listaNomes.forEach(nome => {
+    selFiltro.innerHTML += '<option value="' + nome + '">' + nome + '</option>';
+    selCad.innerHTML += '<option value="' + nome + '">' + nome + '</option>';
+  });
+  selFiltro.value = valorAtual;
+
+  const justs = (state.parametros.JUSTIFICATIVAS_NAO_REVERTIDO ||
+    "Cliente nao localizado|Cliente recusou|Endereco incorreto|Area de risco|Prazo expirado|Outro motivo").split("|");
+  document.getElementById("tratJustificativa").innerHTML =
+    justs.map(j => '<option value="' + j.trim() + '">' + j.trim() + '</option>').join("");
+}
+
+function obterDadosFiltrados() {
+  const dataF = document.getElementById("filtroData").value;
+  const cicloF = document.getElementById("filtroCiclo").value;
+  const transpF = document.getElementById("filtroTransportadora").value;
+  const sitF = document.getElementById("filtroSituacao").value;
+  const buscaF = document.getElementById("filtroBusca").value.trim().toLowerCase();
+  const rotasFiltradas = state.rotas.filter(r =>
+    (!dataF || r.data_leitura === dataF) &&
+    (!cicloF || r.rota.includes(cicloF)) &&
+    (!transpF || r.transportadora === transpF) &&
+    (!buscaF || (r.rota + " " + r.motorista + " " + r.placa + " " + r.transportadora).toLowerCase().includes(buscaF))
+  );
+  const pacotesFiltrados = state.pacotes.filter(p =>
+    (!dataF || p.data_ocorrencia === dataF) &&
+    (!cicloF || p.rota.includes(cicloF)) &&
+    (!transpF || p.transportadora === transpF) &&
+    (!sitF || p.situacao === sitF) &&
+    (!buscaF || (p.id_pacote + " " + p.rota + " " + p.motorista + " " + p.placa + " " + p.motivo).toLowerCase().includes(buscaF))
+  );
+  return { rotasFiltradas, pacotesFiltrados };
+}
+
+function renderizarTudo() {
+  const { rotasFiltradas, pacotesFiltrados } = obterDadosFiltrados();
+  renderizarKPIs(rotasFiltradas, pacotesFiltrados);
+  renderizarTabelaTransportadoras(rotasFiltradas, pacotesFiltrados);
+  renderizarGridRotas(rotasFiltradas, pacotesFiltrados);
+  renderizarTabelaPacotes(pacotesFiltrados);
+  renderizarCentralCobrancas(rotasFiltradas, pacotesFiltrados);
+  renderizarAprovacoesPendentes();
+  renderizarHistorico();
+}
+function renderizarKPIs(rotas, pacotes) {
+  const totalPacotes = rotas.reduce((acc, r) => acc + (r.total_pacotes || 0), 0);
+  const entregues = rotas.reduce((acc, r) => acc + (r.entregues || 0), 0);
+  const pendentes = rotas.reduce((acc, r) => acc + (r.pendentes || 0), 0);
+  const falhasRotas = rotas.reduce((acc, r) => acc + (r.falhas || 0), 0);
+  const revertidos = pacotes.filter(p => p.situacao === "Revertido").length;
+  const naoRevertidos = pacotes.filter(p => p.situacao === "Não Revertido").length;
+  const novasFalhas = pacotes.filter(p => p.situacao === "Nova falha").length;
+  const aguardandoRet = pacotes.filter(p => p.situacao === "Aguardando retorno").length;
+  const emTratativa = pacotes.filter(p => p.situacao === "Em tratativa").length;
+  const revAlinhada = pacotes.filter(p => p.situacao === "Reversão alinhada").length;
+  const pendAprov = state.tratativas.filter(
+    t => t.situacao_aprovacao === "Aguardando aprovação"
+  ).length;
+  document.getElementById("badgePendentesAprov").innerText = pendAprov;
+
+  const baseCalc = totalPacotes > 0 ? totalPacotes : pacotes.length;
+  const entreguesEfetivos = entregues + revertidos;
+  const possiveisEntregues = entreguesEfetivos + pendentes;
+  const dsReal = baseCalc > 0 ? ((entreguesEfetivos / baseCalc) * 100) : 0;
+  const dsPossivel = baseCalc > 0 ? ((possiveisEntregues / baseCalc) * 100) : 0;
+
+  document.getElementById("kpiDsReal").innerText = dsReal.toFixed(2).replace(".", ",") + "%";
+  document.getElementById("kpiDsSub").innerText = entreguesEfetivos + " de " + baseCalc + " pacotes";
+  document.getElementById("barDsReal").style.width = Math.min(100, dsReal) + "%";
+
+  const elDsPoss = document.getElementById("kpiDsPossivel");
+  elDsPoss.innerText = dsPossivel.toFixed(2).replace(".", ",") + "%";
+  if (elDsPoss.nextElementSibling) {
+    elDsPoss.nextElementSibling.innerText =
+      "Se entregar " + pendentes + " pendentes (" + possiveisEntregues + "/" + baseCalc + ")";
+  }
+
+  const qtdAmb = rotas.filter(r => r.is_ambulancia).length;
+  document.getElementById("kpiTotalRotas").innerText = rotas.length;
+  document.getElementById("kpiRotasFalhaSub").innerText =
+    rotas.filter(r => r.falhas > 0).length + " com falha • " + qtdAmb + " Ambulancia";
+
+  const rotasStem = rotas.filter(r => (r.stem_out_min || 0) > 0);
+  const mediaStem = rotasStem.length > 0
+    ? Math.round(rotasStem.reduce((acc, r) => acc + r.stem_out_min, 0) / rotasStem.length) : 0;
+  const finAbaixoMeta = rotas.filter(
+    r => r.situacao_operacional === "Finalizada" && (r.orh_min || 0) > 0 && r.orh_min < 520
+  ).length;
+  document.getElementById("kpiStemOutMedio").innerText = formatarMinutosHHMM(mediaStem);
+  document.getElementById("kpiOrhMetaSub").innerText =
+    finAbaixoMeta + " de " + rotas.filter(r => r.situacao_operacional === "Finalizada").length +
+    " fin. < 08:40h";
+
+  document.getElementById("kpiEntregues").innerText = entreguesEfetivos;
+  document.getElementById("kpiPendentes").innerText = pendentes;
+  document.getElementById("kpiTotalPacotesSub").innerText = "Total: " + baseCalc + " pacotes";
+  document.getElementById("kpiTotalFalhas").innerText = Math.max(falhasRotas, pacotes.length);
+  document.getElementById("kpiNovasFalhasSub").innerText = novasFalhas + " novas falhas";
+  document.getElementById("kpiEmTratativa").innerText = emTratativa;
+  document.getElementById("kpiRevAlinhada").innerText = revAlinhada;
+  document.getElementById("kpiAguardandoRetSub").innerText = aguardandoRet + " aguardando retorno";
+  document.getElementById("kpiRevertidos").innerText = revertidos;
+  document.getElementById("kpiNaoRevertidos").innerText = naoRevertidos;
+  document.getElementById("kpiAguardAprovSub").innerText = pendAprov + " aguardando aprovacao";
+}
+function garantirControleOrdenacaoTransp() {
+  const tabela = document.getElementById("tabelaTransportadoras");
+  if (!tabela || document.getElementById("selectOrdemTransp")) return;
+  const card = tabela.closest(".card") || tabela.parentElement;
+  const titulo = card ? card.querySelector("h2, h3, .card-title") : null;
+  const barra = document.createElement("div");
+  barra.style.cssText = "display:flex;gap:8px;align-items:center;margin:8px 0 12px;";
+  barra.innerHTML =
+    '<label style="font-size:12px;font-weight:600;color:#475569;">ORDENAR RANKING:</label>' +
+    '<select id="selectOrdemTransp" style="padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;font-size:13px;">' +
+    '<option value="ds_asc">DS Real: Crescente (Menor -> Maior)</option>' +
+    '<option value="ds_desc">DS Real: Decrescente (Maior -> Menor)</option>' +
+    '<option value="fal_desc">Falhas: Decrescente (Maior -> Menor)</option>' +
+    '<option value="fal_asc">Falhas: Crescente (Menor -> Maior)</option>' +
+    '<option value="pend_desc">Pendentes: Decrescente (Maior -> Menor)</option>' +
+    '<option value="totalPac_desc">Pacotes: Decrescente (Maior -> Menor)</option>' +
+    '<option value="nome_asc">Transportadora: A -> Z</option>' +
+    '</select>';
+  if (titulo && titulo.parentNode) titulo.parentNode.insertBefore(barra, titulo.nextSibling);
+  else tabela.parentNode.insertBefore(barra, tabela);
+
+  document.getElementById("selectOrdemTransp").addEventListener("change", (e) => {
+    const [campo, direcao] = e.target.value.split("_");
+    sortTransp = { campo, direcao };
+    renderizarTudo();
+  });
+}
+
+window.ordenarTranspPor = (campo) => {
+  if (sortTransp.campo === campo) {
+    sortTransp.direcao = sortTransp.direcao === "asc" ? "desc" : "asc";
+  } else {
+    sortTransp = { campo, direcao: campo === "ds" ? "asc" : "desc" };
+  }
+  const sel = document.getElementById("selectOrdemTransp");
+  if (sel) sel.value = sortTransp.campo + "_" + sortTransp.direcao;
+  renderizarTudo();
+};
+function renderizarTabelaTransportadoras(rotas, pacotes) {
+  garantirControleOrdenacaoTransp();
+  const tabela = document.getElementById("tabelaTransportadoras");
+  const ths = tabela.querySelectorAll("thead th");
+  const cols = [
+    ["TRANSPORTADORA", "nome"], ["ROTAS", "qtdRotas"], ["PACOTES", "totalPac"],
+    ["ENTREGUES", "ent"], ["PENDENTES", "pend"], ["FALHAS", "fal"],
+    ["% FALHA", "percFalha"], ["REVERTIDOS", "rev"], ["NAO REV.", "naoRev"],
+    ["% REVERSAO", "percRev"], ["DS REAL", "ds"]
+  ];
+  cols.forEach(([label, campo], i) => {
+    if (!ths[i]) return;
+    const seta = sortTransp.campo === campo
+      ? (sortTransp.direcao === "asc" ? " ▲" : " ▼") : "";
+    ths[i].style.cursor = "pointer";
+    ths[i].onclick = () => ordenarTranspPor(campo);
+    ths[i].innerText = label + seta;
+  });
+
+  const nomes = new Set([
+    ...rotas.map(r => r.transportadora), ...pacotes.map(p => p.transportadora)
+  ]);
+  const linhas = Array.from(nomes).map(nome => {
+    const rT = rotas.filter(r => r.transportadora === nome);
+    const pT = pacotes.filter(p => p.transportadora === nome);
+    const totalPac = rT.reduce((s, r) => s + (r.total_pacotes || 0), 0);
+    const ent = rT.reduce((s, r) => s + (r.entregues || 0), 0);
+    const pend = rT.reduce((s, r) => s + (r.pendentes || 0), 0);
+    const fal = Math.max(rT.reduce((s, r) => s + (r.falhas || 0), 0), pT.length);
+    const rev = pT.filter(p => p.situacao === "Revertido").length;
+    const naoRev = pT.filter(p => p.situacao === "Não Revertido").length;
+    const percFalha = totalPac > 0 ? Number(((fal / totalPac) * 100).toFixed(1)) : 0;
+    const percRev = pT.length > 0 ? Number(((rev / pT.length) * 100).toFixed(1)) : 0;
+    const ds = totalPac > 0 ? Number((((ent + rev) / totalPac) * 100).toFixed(1)) : -1;
+    return { nome, qtdRotas: rT.length, totalPac, ent, pend, fal, percFalha, rev, naoRev, percRev, ds };
+  });
+
+  const mult = sortTransp.direcao === "asc" ? 1 : -1;
+  linhas.sort((a, b) => {
+    if (sortTransp.campo === "nome") return a.nome.localeCompare(b.nome) * mult;
+    return ((a[sortTransp.campo] ?? 0) - (b[sortTransp.campo] ?? 0)) * mult;
+  });
+
+  tabela.querySelector("tbody").innerHTML = linhas.map(l =>
+    '<tr><td><strong>' + l.nome + '</strong></td>' +
+    '<td>' + l.qtdRotas + '</td><td>' + l.totalPac + '</td>' +
+    '<td class="text-green">' + l.ent + '</td><td>' + l.pend + '</td>' +
+    '<td class="text-red"><strong>' + l.fal + '</strong></td>' +
+    '<td>' + l.percFalha.toFixed(1) + '%</td>' +
+    '<td class="text-green">' + l.rev + '</td><td>' + l.naoRev + '</td>' +
+    '<td>' + l.percRev.toFixed(1) + '%</td>' +
+    '<td><strong>' + (l.ds >= 0 ? l.ds.toFixed(1) + '%' : '-') + '</strong></td>' +
+    '<td><button class="btn btn-light btn-sm" onclick="focarTransportadora(\'' +
+    l.nome + '\')">Focar</button></td></tr>'
+  ).join("") || '<tr><td colspan="12" class="text-muted">Nenhum dado.</td></tr>';
+}
+function renderizarGridRotas(rotas, pacotes) {
+  const tbody = document.querySelector("#tabelaRotas tbody");
+  let lista = rotas;
+  if (lista.length === 0 && pacotes.length > 0) {
+    const mapR = new Map();
+    pacotes.forEach(p => {
+      if (!mapR.has(p.rota)) {
+        mapR.set(p.rota, {
+          rota: p.rota, transportadora: p.transportadora, motorista: p.motorista,
+          placa: p.placa, entregues: 0, pendentes: 0, falhas: 0, ds_rota: 0,
+          situacao_operacional: "Via Base Teste", ozh_min: 0, orh_min: 0,
+          stem_out_min: 0, is_ambulancia: false
+        });
+      }
+      mapR.get(p.rota).falhas++;
+    });
+    lista = Array.from(mapR.values());
+  }
+  tbody.innerHTML = lista.map((r, idx) => {
+    const pacs = pacotes.filter(p => p.rota === r.rota);
+    const orhOk = r.situacao_operacional === "Finalizada" && r.orh_min > 0 && r.orh_min < 520;
+    const tempos = (r.ozh_min || r.orh_min)
+      ? '<small>OZH: <b>' + formatarMinutosHHMM(r.ozh_min) + '</b> | ORH: <b class="' +
+        (orhOk ? 'text-green' : '') + '">' + formatarMinutosHHMM(r.orh_min) +
+        '</b><br>Stem: <span class="text-amber">' + formatarMinutosHHMM(r.stem_out_min) + '</span></small>'
+      : "-";
+    const amb = r.is_ambulancia
+      ? '<br><span class="status-pill st-aguardando" style="font-size:10px;">AMBULANCIA</span>' : '';
+    const cob = pacs.length > 0
+      ? '<button class="btn btn-yellow btn-sm" onclick="abrirModalCobrancaRota(\'' +
+        r.rota + '\', \'' + r.transportadora + '\')">Cobrar</button>' : "-";
+    const rowsP = pacs.map(p =>
+      '<tr><td><strong>' + p.id_pacote + '</strong></td><td>' + p.motivo + '</td>' +
+      '<td>' + renderBadgeSituacao(p.situacao) + '</td>' +
+      '<td><button class="btn btn-primary btn-sm" onclick="abrirModalTratativa(\'' +
+      p.id_pacote + '\')">Tratar</button></td></tr>'
+    ).join("");
+    const sub = pacs.length === 0 ? '<p class="text-muted">Nenhum pacote.</p>'
+      : '<table class="data-table" style="margin-top:8px; background:#fff;">' +
+        '<thead><tr><th>ID Pacote</th><th>Motivo</th><th>Situacao</th><th>Acao</th></tr></thead>' +
+        '<tbody>' + rowsP + '</tbody></table>';
+    return '<tr style="cursor:pointer;" onclick="toggleDetalhesRota(\'det_' + idx + '\')">' +
+      '<td><strong>' + r.rota + '</strong>' + amb + '</td><td>' + r.transportadora + '</td>' +
+      '<td>' + (r.motorista || "-") + '</td><td>' + (r.placa || "-") + '</td>' +
+      '<td class="text-green">' + r.entregues + '</td><td>' + r.pendentes + '</td>' +
+      '<td class="' + ((r.falhas > 0 || pacs.length > 0) ? 'text-red' : '') + '">' +
+      '<strong>' + Math.max(r.falhas, pacs.length) + '</strong></td><td>' + tempos + '</td>' +
+      '<td>' + (r.ds_rota ? r.ds_rota + "%" : "-") + '</td><td>' + r.situacao_operacional + '</td>' +
+      '<td onclick="event.stopPropagation()">' + cob + '</td></tr>' +
+      '<tr id="det_' + idx + '" class="expand-row hidden"><td colspan="11">' +
+      '<strong>Pacotes na rota ' + r.rota + ':</strong>' + sub + '</td></tr>';
+  }).join("") || '<tr><td colspan="11" class="text-muted">Nenhuma rota.</td></tr>';
+}
+
+function renderizarTabelaPacotes(pacotes) {
+  const tbody = document.querySelector("#tabelaPacotes tbody");
+  tbody.innerHTML = pacotes.map(p =>
+    '<tr><td>' + p.data_ocorrencia + '</td>' +
+    '<td><strong>' + p.rota + '</strong></td>' +
+    '<td><code>' + p.id_pacote + '</code></td>' +
+    '<td>' + p.motivo + '</td>' +
+    '<td>' + (p.motorista || "-") + '<br><small class="text-muted">' + (p.placa || "") + '</small></td>' +
+    '<td>' + p.transportadora + '</td>' +
+    '<td>' + renderBadgeSituacao(p.situacao) + '</td>' +
+    '<td><button class="btn btn-primary btn-sm" onclick="abrirModalTratativa(\'' +
+    p.id_pacote + '\')">Atualizar</button></td></tr>'
+  ).join("") || '<tr><td colspan="8" class="text-muted">Nenhum pacote.</td></tr>';
+}
+function renderizarCentralCobrancas(rotas, pacotes) {
+  const container = document.getElementById("listaCobrancasAgrupadas");
+  const abertos = pacotes.filter(p => !["Revertido", "Não Revertido"].includes(p.situacao));
+  const grupos = new Map();
+  abertos.forEach(p => {
+    const chave = p.rota + "__" + p.transportadora;
+    if (!grupos.has(chave)) {
+      const infoRota = rotas.find(r => r.rota === p.rota) || {};
+      grupos.set(chave, {
+        rota: p.rota, transportadora: p.transportadora,
+        motorista: p.motorista || infoRota.motorista || "-",
+        placa: p.placa || infoRota.placa || "-",
+        ds: infoRota.ds_rota ? infoRota.ds_rota + "%" : "-",
+        entregues: infoRota.entregues ?? "-",
+        pendentes: infoRota.pendentes ?? "-", pacotes: []
+      });
+    }
+    grupos.get(chave).pacotes.push(p);
+  });
+  container.innerHTML = Array.from(grupos.values()).map(g =>
+    '<div class="cobranca-card"><div>' +
+    '<div style="display:flex; justify-content:space-between; margin-bottom:6px;">' +
+    '<strong>' + g.transportadora + ' - ' + g.rota + '</strong>' +
+    '<span class="status-pill st-nova">' + g.pacotes.length + ' falha(s)</span></div>' +
+    '<pre>' + montarMensagemWhatsapp(g) + '</pre></div>' +
+    '<button class="btn btn-green btn-sm" onclick="abrirModalCobrancaRota(\'' +
+    g.rota + '\', \'' + g.transportadora + '\')">Copiar Report WhatsApp</button></div>'
+  ).join("") || '<p class="text-muted">Nenhuma cobranca pendente.</p>';
+
+  const tbodyHist = document.querySelector("#tabelaHistoricoCobrancas tbody");
+  tbodyHist.innerHTML = state.cobrancas.map(c =>
+    '<tr><td>' + new Date(c.data_hora).toLocaleString("pt-BR") + '</td>' +
+    '<td><strong>' + c.transportadora + '</strong></td><td>' + c.rota + '</td>' +
+    '<td>' + (c.pacotes_incluidos || []).length + ' pacotes</td><td>' + c.gerado_por + '</td>' +
+    '<td><span class="status-pill st-revertido">' + c.resultado_envio + '</span></td>' +
+    '<td><button class="btn btn-light btn-sm" onclick="verTextoCobranca(\'' +
+    c.id + '\')">Ver</button></td></tr>'
+  ).join("");
+}
+
+window.verTextoCobranca = (id) => {
+  const c = state.cobrancas.find(x => x.id === id);
+  if (c) alert(c.conteudo_mensagem);
+};
+function montarMensagemWhatsapp(g) {
+  const nl = String.fromCharCode(10);
+  const lista = g.pacotes.map(p => "- ID: " + p.id_pacote + " - " + p.motivo).join(nl);
+  return [
+    "MONITORAMENTO LAST MILE - " + g.transportadora.toUpperCase(), "",
+    "Rota: " + g.rota, "Motorista: " + g.motorista,
+    "Placa: " + g.placa, "DS da rota: " + g.ds,
+    "Entregues: " + g.entregues + " | Pendentes: " + g.pendentes + " | Falhas: " + g.pacotes.length,
+    "", "Motivos dos insucessos:", lista, "",
+    "Solicitamos o posicionamento sobre a tratativa e previsao de reversao."
+  ].join(nl);
+}
+
+window.abrirModalCobrancaRota = (rota, transportadora) => {
+  const pacs = state.pacotes.filter(p =>
+    p.rota === rota && p.transportadora === transportadora &&
+    !["Revertido", "Não Revertido"].includes(p.situacao)
+  );
+  const infoRota = state.rotas.find(r => r.rota === rota) || {};
+  cobrancaAtualModal = {
+    rota, transportadora,
+    motorista: pacs[0]?.motorista || infoRota.motorista || "-",
+    placa: pacs[0]?.placa || infoRota.placa || "-",
+    ds: infoRota.ds_rota ? infoRota.ds_rota + "%" : "-",
+    entregues: infoRota.entregues ?? "-",
+    pendentes: infoRota.pendentes ?? "-", pacotes: pacs
+  };
+  document.getElementById("wppModalTitle").innerText =
+    "Cobranca - " + transportadora + " (" + rota + ")";
+  document.getElementById("wppTextoGerado").value = montarMensagemWhatsapp(cobrancaAtualModal);
+  document.getElementById("modalWhatsapp").classList.remove("hidden");
+};
+
+document.getElementById("btnCopiarWppConfirmar").addEventListener("click", async () => {
+  if (!cobrancaAtualModal) return;
+  const texto = document.getElementById("wppTextoGerado").value;
+  await navigator.clipboard.writeText(texto);
+  await supabaseClient.from("cobrancas").insert({
+    transportadora: cobrancaAtualModal.transportadora, rota: cobrancaAtualModal.rota,
+    pacotes_incluidos: cobrancaAtualModal.pacotes.map(p => p.id_pacote),
+    conteudo_mensagem: texto, resultado_envio: "Copiado para WhatsApp",
+    gerado_por: currentProfile.nome_completo
+  });
+  const novos = cobrancaAtualModal.pacotes.filter(p => p.situacao === "Nova falha");
+  if (novos.length > 0) {
+    await supabaseClient.from("pacotes")
+      .update({ situacao: "Aguardando retorno", atualizado_em: new Date().toISOString() })
+      .in("id_pacote", novos.map(p => p.id_pacote));
+    await supabaseClient.from("historico").insert(novos.map(p => ({
+      id_pacote: p.id_pacote, rota: p.rota, transportadora: p.transportadora,
+      evento: "Cobranca gerada", situacao_anterior: "Nova falha",
+      situacao_nova: "Aguardando retorno", funcionario_responsavel: currentProfile.nome_completo,
+      observacoes: "Report copiado"
+    })));
+  }
+  fecharModal("modalWhatsapp");
+  await carregarTodosDados();
+  alert("Mensagem copiada e cobranca registrada!");
+});
+window.abrirModalTratativa = (idPacote) => {
+  const p = state.pacotes.find(item => item.id_pacote === idPacote);
+  if (!p) return;
+  document.getElementById("tratPacoteId").value = p.id_pacote;
+  document.getElementById("tratRota").value = p.rota;
+  document.getElementById("tratTransp").value = p.transportadora;
+  document.getElementById("tratSituacaoAnterior").value = p.situacao;
+  document.getElementById("tratPacoteResumo").innerHTML =
+    "<strong>Pacote:</strong> " + p.id_pacote + " | <strong>Rota:</strong> " + p.rota +
+    "<br><strong>Transportadora:</strong> " + p.transportadora +
+    " | <strong>Situacao:</strong> " + p.situacao;
+  document.getElementById("tratObservacoes").value = "";
+  document.getElementById("tratNovaSituacao").value = "Em tratativa";
+  document.getElementById("grupoJustificativaNaoRev").classList.add("hidden");
+  document.getElementById("modalTratativa").classList.remove("hidden");
+};
+
+document.getElementById("tratNovaSituacao").addEventListener("change", (e) => {
+  document.getElementById("grupoJustificativaNaoRev").classList
+    .toggle("hidden", e.target.value !== "Não Revertido");
+});
+document.getElementById("formTratativa").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const idPacote = document.getElementById("tratPacoteId").value;
+  const rota = document.getElementById("tratRota").value;
+  const transp = document.getElementById("tratTransp").value;
+  const sitAnterior = document.getElementById("tratSituacaoAnterior").value;
+  const sitSolicitada = document.getElementById("tratNovaSituacao").value;
+  const observacoes = document.getElementById("tratObservacoes").value.trim();
+  const justificativa = sitSolicitada === "Não Revertido"
+    ? document.getElementById("tratJustificativa").value : null;
+
+  if (observacoes.length < 10) { alert("Escreva pelo menos 10 caracteres."); return; }
+  const isNaoRev = sitSolicitada === "Não Revertido";
+  const isAdmin = currentProfile.role === "admin_srj15";
+
+  const { error: errTrat } = await supabaseClient.from("tratativas").insert({
+    id_pacote: idPacote, rota, transportadora: transp,
+    situacao_solicitada: sitSolicitada, motivo_nao_reversao: justificativa,
+    observacoes_detalhadas: observacoes,
+    funcionario_responsavel: currentProfile.nome_completo,
+    criado_por_uid: currentUser.id,
+    situacao_aprovacao: isNaoRev ? (isAdmin ? "Aprovada" : "Aguardando aprovação") : "N/A",
+    responsavel_decisao_gestao: (isNaoRev && isAdmin) ? currentProfile.nome_completo : null,
+    data_hora_decisao: (isNaoRev && isAdmin) ? new Date().toISOString() : null
+  });
+  if (errTrat) { alert("Erro: " + errTrat.message); return; }
+
+  let sitFinal = sitAnterior;
+  if (!isNaoRev || isAdmin) {
+    sitFinal = sitSolicitada;
+    await supabaseClient.from("pacotes")
+      .update({ situacao: sitFinal, atualizado_em: new Date().toISOString() })
+      .eq("id_pacote", idPacote);
+  }
+  await supabaseClient.from("historico").insert({
+    id_pacote: idPacote, rota, transportadora: transp,
+    evento: isNaoRev && !isAdmin ? "Solicitacao Nao Revertido" : "Atualizacao tratativa",
+    situacao_anterior: sitAnterior,
+    situacao_nova: isNaoRev && !isAdmin ? sitAnterior + " (Aguardando aprovacao)" : sitFinal,
+    funcionario_responsavel: currentProfile.nome_completo, justificativa, observacoes
+  });
+  fecharModal("modalTratativa");
+  await carregarTodosDados();
+  alert("Tratativa registrada!");
+});
+function renderizarAprovacoesPendentes() {
+  const container = document.getElementById("listaAprovacoesPendentes");
+  const pendentes = state.tratativas.filter(
+    t => t.situacao_aprovacao === "Aguardando aprovação"
+  );
+  container.innerHTML = pendentes.map(t =>
+    '<div class="aprov-card"><div style="flex:1;">' +
+    '<div><strong>Pacote:</strong> <code>' + t.id_pacote + '</code>' +
+    ' | <strong>Rota:</strong> ' + t.rota +
+    ' | <strong>Transportadora:</strong> ' + t.transportadora + '</div>' +
+    '<div style="margin-top:4px;"><strong>Justificativa:</strong> ' +
+    '<span class="text-red">' + t.motivo_nao_reversao + '</span></div>' +
+    '<div style="font-size:12px; color:#555;">Solicitado por: ' +
+    t.funcionario_responsavel + '</div>' +
+    '<div class="aprov-obs">"' + t.observacoes_detalhadas + '"</div></div>' +
+    '<div style="display:flex; flex-direction:column; gap:8px;">' +
+    '<button class="btn btn-green" onclick="decidirNaoRevertido(\'' +
+    t.id + '\', \'' + t.id_pacote + '\', \'' + t.rota + '\', \'' +
+    t.transportadora + '\', true)">Aprovar</button>' +
+    '<button class="btn btn-red" onclick="decidirNaoRevertido(\'' +
+    t.id + '\', \'' + t.id_pacote + '\', \'' + t.rota + '\', \'' +
+    t.transportadora + '\', false)">Rejeitar</button></div></div>'
+  ).join("") || '<p class="text-muted">Nenhuma solicitacao pendente.</p>';
+}
+window.decidirNaoRevertido = async (tratId, idPacote, rota, transp, aprovado) => {
+  const obsGestao = prompt(
+    aprovado ? "Observacao da gestao (opcional):" : "Motivo da rejeicao (obrigatorio):"
+  );
+  if (!aprovado && (!obsGestao || obsGestao.trim().length < 5)) {
+    alert("Informe o motivo da rejeicao.");
+    return;
+  }
+  await supabaseClient.from("tratativas").update({
+    situacao_aprovacao: aprovado ? "Aprovada" : "Rejeitada",
+    responsavel_decisao_gestao: currentProfile.nome_completo,
+    decidido_por_uid: currentUser.id,
+    data_hora_decisao: new Date().toISOString(),
+    observacoes_gestao: obsGestao || ""
+  }).eq("id", tratId);
+  if (aprovado) {
+    await supabaseClient.from("pacotes")
+      .update({ situacao: "Não Revertido", atualizado_em: new Date().toISOString() })
+      .eq("id_pacote", idPacote);
+  }
+  await supabaseClient.from("historico").insert({
+    id_pacote: idPacote, rota, transportadora: transp,
+    evento: aprovado ? "Nao Revertido APROVADO" : "Nao Revertido REJEITADO",
+    situacao_anterior: "Aguardando aprovacao",
+    situacao_nova: aprovado ? "Não Revertido" : "Mantido em tratativa",
+    funcionario_responsavel: currentProfile.nome_completo,
+    observacoes: obsGestao || "-"
+  });
+  await carregarTodosDados();
+};
+
+function renderizarHistorico() {
+  const tbody = document.querySelector("#tabelaHistorico tbody");
+  tbody.innerHTML = state.historico.map(h =>
+    '<tr><td>' + new Date(h.data_hora).toLocaleString("pt-BR") + '</td>' +
+    '<td><code>' + h.id_pacote + '</code></td><td>' + h.rota + '</td>' +
+    '<td>' + h.transportadora + '</td><td><strong>' + h.evento + '</strong></td>' +
+    '<td>' + (h.situacao_anterior || "-") + ' -> ' + (h.situacao_nova || "-") + '</td>' +
+    '<td>' + h.funcionario_responsavel + '</td>' +
+    '<td>' + (h.justificativa ? '[' + h.justificativa + '] ' : "") +
+    (h.observacoes || "") + '</td></tr>'
+  ).join("");
+}
+document.getElementById("cadRole").addEventListener("change", (e) => {
+  document.getElementById("cadGrupoTransp").classList
+    .toggle("hidden", e.target.value === "admin_srj15");
+});
+
+document.getElementById("formNovoUsuario").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nome = document.getElementById("cadNome").value.trim();
+  const email = document.getElementById("cadEmail").value.trim();
+  const password = document.getElementById("cadSenha").value;
+  const role = document.getElementById("cadRole").value;
+  const transp = role === "transportadora"
+    ? document.getElementById("cadTransportadora").value : null;
+
+  const tempClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false }
+  });
+  const { data, error } = await tempClient.auth.signUp({ email, password });
+  if (error || !data.user) {
+    alert("Erro ao criar conta: " + (error?.message || "Verifique o e-mail."));
+    return;
+  }
+  const { error: errPerfil } = await supabaseClient.from("perfis_usuarios").insert({
+    id: data.user.id, nome_completo: nome, email, role, transportadora_nome: transp
+  });
+  if (errPerfil) { alert("Erro ao vincular perfil: " + errPerfil.message); return; }
+
+  const fb = document.getElementById("cadFeedback");
+  fb.innerText = "Usuario " + nome + " criado com sucesso!";
+  fb.classList.remove("hidden");
+  document.getElementById("formNovoUsuario").reset();
+});
+document.getElementById("btnExportarExcel").addEventListener("click", () => {
+  const wb = XLSX.utils.book_new();
+  const abaPac = state.pacotes.map(p => ({
+    Data: p.data_ocorrencia, Rota: p.rota, ID_Pacote: p.id_pacote,
+    Motivo: p.motivo, Motorista: p.motorista, Placa: p.placa,
+    Transportadora: p.transportadora, Situacao: p.situacao
+  }));
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(abaPac), "PACOTES");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(state.rotas), "ROTAS");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(state.historico), "HISTORICO");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(state.tratativas), "TRATATIVAS");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(state.cobrancas), "COBRANCAS");
+  XLSX.writeFile(wb, "Monitoramento_SRJ15_" + obterDataHojeISO() + ".xlsx");
+});
+
+function configurarEventosUI() {
+  document.querySelectorAll(".nav-tab").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".nav-tab").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById(btn.dataset.tab).classList.add("active");
+    });
+  });
+  ["filtroData", "filtroCiclo", "filtroTransportadora", "filtroSituacao", "filtroBusca"]
+    .forEach(id => document.getElementById(id).addEventListener("input", renderizarTudo));
+  document.getElementById("btnLimparFiltros").addEventListener("click", () => {
+    document.getElementById("filtroCiclo").value = "";
+    document.getElementById("filtroTransportadora").value = "";
+    document.getElementById("filtroSituacao").value = "";
+    document.getElementById("filtroBusca").value = "";
+    renderizarTudo();
+  });
+  document.getElementById("btnColarRotas").addEventListener("click", () => {
+    document.getElementById("modalColarRotas").classList.remove("hidden");
+  });
+  document.getElementById("btnSyncAgora").addEventListener("click", sincronizarBaseTesteCSV);
+}
+window.toggleDetalhesRota = (id) => document.getElementById(id)?.classList.toggle("hidden");
+window.fecharModal = (id) => document.getElementById(id)?.classList.add("hidden");
+window.focarTransportadora = (nome) => {
+  document.getElementById("filtroTransportadora").value = nome;
+  renderizarTudo();
+};
+
+function renderBadgeSituacao(sit) {
+  const m = {
+    "Nova falha": "st-nova", "Aguardando retorno": "st-aguardando",
+    "Em tratativa": "st-tratativa", "Reversão alinhada": "st-alinhada",
+    "Revertido": "st-revertido", "Não Revertido": "st-naorevertido"
+  };
+  return '<span class="status-pill ' + (m[sit] || 'st-nova') + '">' + sit + '</span>';
+}
+
+function formatarMinutosHHMM(t) {
+  if (!t || t <= 0) return "00:00 h";
+  return String(Math.floor(t / 60)).padStart(2, "0") + ":" + String(t % 60).padStart(2, "0") + " h";
+}
+
+function obterDataHojeISO() {
+  const d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+function normalizarTransportadora(n) {
+  if (!n) return "Nao identificada";
+  const k = n.trim().toLowerCase();
+  if (k.includes("deluna")) return "Deluna";
+  if (k.includes("decargo")) return "Decargo";
+  if (k.includes("eco express")) return "Eco Express";
+  if (k.includes("on time")) return "On Time Serviços";
+  if (k.includes("hawk")) return "Hawk Transportes";
+  if (k.includes("parceiro spot")) return "Parceiro Spot Solucoes";
+  if (k.includes("a l c") || k.includes("alc ")) return "A L C Transportes";
+  if (k.includes("m. j.") || k.includes("mj ")) return "M. J. Transportes";
+  if (k.includes("coopmetro")) return "Coopmetro";
+  return n.trim();
+}
+function renderizarTabelaTransportadoras(rotas, pacotes) {
+  garantirControleOrdenacaoTransp();
+  const tabela = document.getElementById("tabelaTransportadoras");
+  const ths = tabela.querySelectorAll("thead th");
+  const cols = [
+    ["TRANSPORTADORA", "nome"], ["ROTAS", "qtdRotas"], ["PACOTES", "totalPac"],
+    ["ENTREGUES", "ent"], ["PENDENTES", "pend"], ["FALHAS", "fal"],
+    ["% FALHA", "percFalha"], ["REVERTIDOS", "rev"], ["NAO REV.", "naoRev"],
+    ["% REVERSAO", "percRev"], ["DS REAL", "ds"]
+  ];
+  cols.forEach(([label, campo], i) => {
+    if (!ths[i]) return;
+    const seta = sortTransp.campo === campo
+      ? (sortTransp.direcao === "asc" ? " ▲" : " ▼") : "";
+    ths[i].style.cursor = "pointer";
+    ths[i].onclick = () => ordenarTranspPor(campo);
+    ths[i].innerText = label + seta;
+  });
+
+  const nomes = new Set([
+    ...rotas.map(r => r.transportadora), ...pacotes.map(p => p.transportadora)
+  ]);
+  const linhas = Array.from(nomes).map(nome => {
+    const rT = rotas.filter(r => r.transportadora === nome);
+    const pT = pacotes.filter(p => p.transportadora === nome);
+    const totalPac = rT.reduce((s, r) => s + (r.total_pacotes || 0), 0);
+    const ent = rT.reduce((s, r) => s + (r.entregues || 0), 0);
+    const pend = rT.reduce((s, r) => s + (r.pendentes || 0), 0);
+    const fal = Math.max(rT.reduce((s, r) => s + (r.falhas || 0), 0), pT.length);
+    const rev = pT.filter(p => p.situacao === "Revertido").length;
+    const naoRev = pT.filter(p => p.situacao === "Não Revertido").length;
+    const percFalha = totalPac > 0 ? Number(((fal / totalPac) * 100).toFixed(1)) : 0;
+    const percRev = pT.length > 0 ? Number(((rev / pT.length) * 100).toFixed(1)) : 0;
+    const ds = totalPac > 0 ? Number((((ent + rev) / totalPac) * 100).toFixed(1)) : -1;
+    return { nome, qtdRotas: rT.length, totalPac, ent, pend, fal, percFalha, rev, naoRev, percRev, ds };
+  });
+
+  const mult = sortTransp.direcao === "asc" ? 1 : -1;
+  linhas.sort((a, b) => {
+    if (sortTransp.campo === "nome") return a.nome.localeCompare(b.nome) * mult;
+    return ((a[sortTransp.campo] ?? 0) - (b[sortTransp.campo] ?? 0)) * mult;
+  });
+
+  tabela.querySelector("tbody").innerHTML = linhas.map(l => {
+    const corDs = l.ds >= 98 ? "#16a34a" : (l.ds >= 95 ? "#d97706" : "#dc2626");
+    const badgePend = l.pend > 0
+      ? '<span class="pill-num pill-warn">' + l.pend + '</span>'
+      : '<span class="pill-num pill-neutral">0</span>';
+    const badgeFal = l.fal > 0
+      ? '<span class="pill-num pill-bad">' + l.fal + '</span>'
+      : '<span class="pill-num pill-ok">0</span>';
+    const badgeRev = l.rev > 0
+      ? '<span class="pill-num pill-ok">' + l.rev + '</span>'
+      : '<span class="pill-num pill-neutral">0</span>';
+    const badgeNaoRev = l.naoRev > 0
+      ? '<span class="pill-num pill-bad">' + l.naoRev + '</span>'
+      : '<span class="pill-num pill-neutral">0</span>';
+    const celDs = l.ds >= 0
+      ? '<strong style="color:' + corDs + ';font-size:14px;">' + l.ds.toFixed(1) + '%</strong>' +
+        '<div class="ds-bar-wrap"><div class="ds-bar-fill" style="width:' +
+        Math.min(100, l.ds) + '%;background:' + corDs + ';"></div></div>'
+      : '-';
+    return '<tr><td><strong>' + l.nome + '</strong></td>' +
+      '<td>' + l.qtdRotas + '</td><td><strong>' + l.totalPac + '</strong></td>' +
+      '<td class="text-green"><strong>' + l.ent + '</strong></td><td>' + badgePend + '</td>' +
+      '<td>' + badgeFal + '</td><td>' + l.percFalha.toFixed(1) + '%</td>' +
+      '<td>' + badgeRev + '</td><td>' + badgeNaoRev + '</td>' +
+      '<td>' + l.percRev.toFixed(1) + '%</td><td>' + celDs + '</td>' +
+      '<td><button class="btn btn-primary btn-sm" onclick="focarTransportadora(\'' +
+      l.nome + '\')">Focar</button></td></tr>';
+  }).join("") || '<tr><td colspan="12" class="text-muted">Nenhum dado.</td></tr>';
+}
+function gerarTextoReportHoraHora() {
+  const { rotasFiltradas: rotas, pacotesFiltrados: pacs } = obterDadosFiltrados();
+  const transp = document.getElementById("filtroTransportadora").value;
+  const ciclo = document.getElementById("filtroCiclo").value;
+  const escopo = [transp || "GERAL (todas)", ciclo].filter(Boolean).join(" - ");
+  const agora = new Date().toLocaleString("pt-BR");
+  const nl = String.fromCharCode(10);
+
+  const totalPac = rotas.reduce((s, r) => s + (r.total_pacotes || 0), 0) || pacs.length;
+  const entBase = rotas.reduce((s, r) => s + (r.entregues || 0), 0);
+  const pend = rotas.reduce((s, r) => s + (r.pendentes || 0), 0);
+  const fal = Math.max(rotas.reduce((s, r) => s + (r.falhas || 0), 0), pacs.length);
+  const amb = rotas.filter(r => r.is_ambulancia).length;
+
+  const novas = pacs.filter(x => x.situacao === "Nova falha").length;
+  const aguard = pacs.filter(x => x.situacao === "Aguardando retorno").length;
+  const trat = pacs.filter(x => x.situacao === "Em tratativa").length;
+  const alinh = pacs.filter(x => x.situacao === "Reversão alinhada").length;
+  const rev = pacs.filter(x => x.situacao === "Revertido").length;
+  const naoRev = pacs.filter(x => x.situacao === "Não Revertido").length;
+
+  const entEfet = entBase + rev;
+  const dsReal = totalPac > 0 ? ((entEfet / totalPac) * 100).toFixed(1).replace(".", ",") : "0,0";
+  const dsPoss = totalPac > 0 ? (((entEfet + pend) / totalPac) * 100).toFixed(1).replace(".", ",") : "0,0";
+  const meta = (state.parametros.META_DS || "98,0").toString().replace(".", ",");
+  const rStem = rotas.filter(r => (r.stem_out_min || 0) > 0);
+  const medStem = rStem.length ? Math.round(rStem.reduce((s, r) => s + r.stem_out_min, 0) / rStem.length) : 0;
+  const fin = rotas.filter(r => r.situacao_operacional === "Finalizada");
+  const finOk = fin.filter(r => (r.orh_min || 0) > 0 && r.orh_min < 520).length;
+
+  const topFalhas = [...rotas].filter(r => (r.falhas || 0) > 0)
+    .sort((a, b) => (b.falhas - a.falhas) || (b.pendentes - a.pendentes)).slice(0, 5)
+    .map((r, i) => (i + 1) + ". " + r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + ") | Falhas: " + r.falhas + " | Pend: " + r.pendentes);
+
+  const emRua = rotas.filter(r => r.situacao_operacional !== "Finalizada")
+    .sort((a, b) => (b.orh_min || 0) - (a.orh_min || 0))
+    .map((r, i) => (i + 1) + ". " + r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + ") | ORH: " + formatarMinutosHHMM(r.orh_min) + " | Pend: " + r.pendentes + " | Falhas: " + r.falhas);
+
+  const e = (cp) => String.fromCodePoint(cp);
+  return [
+    e(0x1F69A) + " *MONITORAMENTO SRJ15 - " + escopo.toUpperCase() + "*",
+    e(0x23F0) + " " + agora, "",
+    e(0x1F4CA) + " *Resumo Operacional*",
+    "- Rotas: " + rotas.length + " (Ambulancias: " + amb + ")",
+    "- DS Real: *" + dsReal + "%* (Meta " + meta + "%)",
+    "- DS Possivel: *" + dsPoss + "%* (se entregar " + pend + " pendentes)",
+    "- Entregues: " + entEfet + " / " + totalPac + " pacotes",
+    "- Falhas: " + fal + " | Pendentes: " + pend,
+    "- Stem Out Medio: " + formatarMinutosHHMM(medStem) + " | ORH < 08:40h: " + finOk + "/" + fin.length, "",
+    e(0x1F6E0) + " *Status das Tratativas (Insucessos)*",
+    "- Nova falha: " + novas + " | Aguardando retorno: " + aguard,
+    "- Em tratativa: " + trat + " | Reversao alinhada: " + alinh,
+    "- Revertidos: *" + rev + "* | Nao Revertidos (sem reversao): *" + naoRev + "*", "",
+    e(0x26A0) + " *Rotas para Atencao (Maior Falha de Entrega)*",
+    topFalhas.length ? topFalhas.join(nl) : "Nenhuma rota com falha registrada.", "",
+    e(0x1F6A8) + " *Rotas em Andamento na Rua (" + emRua.length + ")*",
+    emRua.length ? emRua.join(nl) : "Todas as rotas finalizadas.", "",
+    "_Relatorio gerado automaticamente pelo Painel SRJ15._"
+  ].join(nl);
+}
+function ativarBotaoReportHoraHora() {
+  const ref = document.getElementById("btnExportarExcel") || document.getElementById("btnSyncAgora");
+  if (!ref || document.getElementById("btnReportHoraHora")) return;
+  const btn = document.createElement("button");
+  btn.id = "btnReportHoraHora";
+  btn.type = "button";
+  btn.className = "btn btn-zap-geral";
+  btn.innerText = String.fromCodePoint(0x1F4F2) + " Report Hora x Hora";
+  btn.onclick = async () => {
+    const txt = gerarTextoReportHoraHora();
+    cobrancaAtualModal = null;
+    if (navigator.clipboard) await navigator.clipboard.writeText(txt).catch(() => {});
+    document.getElementById("wppModalTitle").innerText = "Report Hora x Hora (Copiado!)";
+    document.getElementById("wppTextoGerado").value = txt;
+    document.getElementById("modalWhatsapp").classList.remove("hidden");
+  };
+  ref.parentNode.insertBefore(btn, ref);
+  document.getElementById("btnCopiarWppConfirmar")?.addEventListener("click", async () => {
+    if (cobrancaAtualModal) return;
+    const t = document.getElementById("wppTextoGerado").value;
+    if (navigator.clipboard) await navigator.clipboard.writeText(t).catch(() => {});
+    fecharModal("modalWhatsapp");
+    alert("Report Hora x Hora copiado!");
+  });
+}
+ativarBotaoReportHoraHora();
+function isMotivoTransferido(raw) {
+  const k = (raw || "").toString().trim().toLowerCase();
+  return k === "transferred" || k === "transferido" || k.includes("transferred");
+}
+
+function normalizarMotivo(raw) {
+  const k = (raw || "").toString().trim().toLowerCase();
+  if (!k || k === "motivo não informado" || k === "motivo nao informado" || k === "null" || k === "-") return "Motivo não informado";
+  if (k.includes("estabelecimento fechado") || k.includes("comércio fechado") || k.includes("comercio fechado")) return "Comércio fechado";
+  if (k.includes("ninguém no endereço") || k.includes("ninguem no endereco") || k.includes("comprador ausente")) return "Comprador ausente";
+  if (k.includes("área inacessível") || k.includes("area inacessivel")) return "Área inacessível";
+  if (k.includes("buyer_moved") || k.includes("mudou")) return "Comprador mudou-se";
+  if (k.includes("recusado")) return "Recusado pelo comprador";
+  if (k.includes("outra área") || k.includes("outra area")) return "Pacote de outra área";
+  if (k.includes("não visitado") || k.includes("nao visitado")) return "Não visitado";
+  if (k.includes("palavra-chave") || k.includes("palavra chave")) return "Palavra-chave incorreta";
+  if (k.includes("faltam dados") || k.includes("endereço incorreto") || k.includes("endereco incorreto")) return "Endereço incorreto";
+  if (k.includes("perdido") || k === "faltante") return "Faltante";
+  if (k.includes("damaged") || k.includes("avariado")) return "Pacote avariado";
+  if (k.includes("blocked") || k.includes("fraude")) return "Fraude";
+  return raw.toString().trim();
+}
+const _origObterDadosFiltrados = obterDadosFiltrados;
+obterDadosFiltrados = function() {
+  state.pacotes.forEach(p => {
+    if (!isMotivoTransferido(p.motivo)) p.motivo = normalizarMotivo(p.motivo);
+  });
+  const res = _origObterDadosFiltrados();
+  res.pacotesFiltrados = res.pacotesFiltrados.filter(p => !isMotivoTransferido(p.motivo));
+  return res;
+};
+
+const _origRenderizarKPIs = renderizarKPIs;
+renderizarKPIs = function(rotas, pacotes) {
+  state.parametros.META_DS = "98.60";
+  _origRenderizarKPIs(rotas, pacotes);
+  const elMeta = document.getElementById("kpiDsMeta");
+  if (elMeta) elMeta.innerText = "Meta: 98,60%";
+  const elDs = document.getElementById("kpiDsReal");
+  if (elDs) {
+    const val = parseFloat(elDs.innerText.replace("%", "").replace(",", ".")) || 0;
+    const atingiu = val >= 98.6;
+    elDs.style.color = atingiu ? "#16a34a" : (val >= 97.0 ? "#d97706" : "#dc2626");
+    const card = elDs.closest(".kpi-card");
+    if (card) {
+      card.style.borderLeftColor = atingiu ? "#16a34a" : "#dc2626";
+      card.style.background = atingiu
+        ? "linear-gradient(135deg, #dcfce7 0%, #f0fdf4 100%)"
+        : "linear-gradient(135deg, #ffffff 75%, #fef2f2 100%)";
+    }
+  }
+};
+const _origRenderizarTudo = renderizarTudo;
+renderizarTudo = function() {
+  _origRenderizarTudo();
+  document.querySelectorAll("td").forEach(td => {
+    if (td.textContent.trim() === "Motivo não informado") {
+      td.innerHTML = '<span class="pill-num pill-warn">Motivo não informado (Verificar)</span>';
+    }
+  });
+};
+
+const _origAbrirModalTratativa = window.abrirModalTratativa;
+window.abrirModalTratativa = (idPacote) => {
+  _origAbrirModalTratativa(idPacote);
+  const p = state.pacotes.find(item => item.id_pacote === idPacote);
+  if (!p) return;
+  let grp = document.getElementById("grupoMotivoReal");
+  if (!grp) {
+    grp = document.createElement("div");
+    grp.id = "grupoMotivoReal";
+    grp.className = "form-group";
+    grp.style.cssText = "background:#fef3c7;border:1px solid #f59e0b;padding:10px;border-radius:8px;margin-bottom:10px;";
+    const opts = ["Comércio fechado","Comprador ausente","Área inacessível","Comprador mudou-se","Recusado pelo comprador","Pacote de outra área","Não visitado","Palavra-chave incorreta","Endereço incorreto","Faltante","Pacote avariado","Fraude"]
+      .map(m => '<option value="' + m + '">' + m + '</option>').join("");
+    grp.innerHTML = '<label style="color:#92400e;font-weight:700;">Motivo Real (Obrigatório para Motivo não informado)</label>' +
+      '<select id="tratMotivoReal" class="form-control"><option value="">-- Selecione o motivo real --</option>' + opts + '</select>';
+    const form = document.getElementById("formTratativa");
+    form.insertBefore(grp, form.querySelector(".form-group"));
+  }
+  grp.classList.toggle("hidden", normalizarMotivo(p.motivo) !== "Motivo não informado");
+  document.getElementById("tratMotivoReal").value = "";
+};
+
+document.getElementById("formTratativa").addEventListener("submit", async (e) => {
+  const grp = document.getElementById("grupoMotivoReal");
+  if (grp && !grp.classList.contains("hidden")) {
+    const novoMot = document.getElementById("tratMotivoReal").value;
+    if (!novoMot) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      alert("Selecione o Motivo Real do insucesso antes de salvar!");
+      return;
+    }
+    await supabaseClient.from("pacotes").update({ motivo: novoMot }).eq("id_pacote", document.getElementById("tratPacoteId").value);
+  }
+}, true);
+function montarSecaoMotivosReport(pacs) {
+  const nl = String.fromCharCode(10);
+  const criticos = [
+    "\u00c1rea inacess\u00edvel",
+    "Pacote de outra \u00e1rea",
+    "N\u00e3o visitado",
+    "Faltante"
+  ];
+  const mapa = {};
+  pacs.forEach(p => {
+    const m = normalizarMotivo(p.motivo);
+    if (!mapa[m]) mapa[m] = { total: 0, naoRev: 0, listaNaoRev: [] };
+    mapa[m].total++;
+    if (p.situacao === "Não Revertido" || p.situacao === "N\u00e3o Revertido") {
+      mapa[m].naoRev++;
+      mapa[m].listaNaoRev.push(p);
+    }
+  });
+
+  const linhasResumo = Object.entries(mapa)
+    .sort((a, b) => b[1].total - a[1].total)
+    .map(([mot, d]) => {
+      const emTrat = d.total - d.naoRev;
+      return "- " + mot + ": " + d.total + " (" + d.naoRev + " Nao Rev. | " + emTrat + " em tratativa)";
+    });
+
+  const blocosJust = [];
+  criticos.forEach(motCrit => {
+    const grupo = mapa[motCrit];
+    if (!grupo || !grupo.listaNaoRev.length) return;
+    blocosJust.push("*" + motCrit + " (" + grupo.listaNaoRev.length + " Nao Rev.):*");
+    grupo.listaNaoRev.forEach(p => {
+      const tr = state.tratativas.find(t => t.id_pacote === p.id_pacote && t.observacoes_detalhadas);
+      const obs = tr ? tr.observacoes_detalhadas.trim() : "Sem observacao registrada";
+      blocosJust.push("  - " + p.rota + " | " + p.id_pacote + " (" + p.transportadora + "): " + obs);
+    });
+  });
+
+  return { linhasResumo, blocosJust, nl };
+}
+function montarCorpoReportHoraHora(d) {
+  const nl = String.fromCharCode(10);
+  const e = (cp) => String.fromCodePoint(cp);
+  const out = [
+    e(0x1F69A) + " *MONITORAMENTO SRJ15 - " + d.escopo.toUpperCase() + "*",
+    e(0x23F0) + " " + new Date().toLocaleString("pt-BR"), "",
+    e(0x1F4CA) + " *Resumo Operacional*",
+    "- Rotas: " + d.rotasLen + " (Ambul\u00e2ncias: " + d.amb + ")",
+    "- DS Real: *" + d.dsReal + "%* (Meta 98,60%)",
+    "- DS Poss\u00edvel: *" + d.dsPoss + "%* (entregando os " + d.pend + " pendentes)",
+    "- Entregues: " + d.entEfet + " / " + d.totalPac + " pacotes",
+    "- Falhas: " + d.fal + " | Pendentes: " + d.pend,
+    "- Stem Out M\u00e9dio: " + formatarMinutosHHMM(d.medStem) + " | ORH < 08:40h: " + d.finOk + "/" + d.finLen, "",
+    e(0x1F6E0) + " *Status das Tratativas (Insucessos)*",
+    "- Nova falha: " + d.novas + " | Aguardando retorno: " + d.aguard,
+    "- Em tratativa: " + d.trat + " | Revers\u00e3o alinhada: " + d.alinh,
+    "- Revertidos: *" + d.rev + "* | N\u00e3o Revertidos: *" + d.naoRev + "*", "",
+    e(0x1F4CB) + " *Motivos de Insucesso (Total vs. N\u00e3o Revertidos)*",
+    d.linhasResumo.length ? d.linhasResumo.join(nl) : "Nenhum insucesso registrado."
+  ];
+  if (d.blocosJust.length) {
+    out.push("", e(0x1F50E) + " *Justificativas - N\u00e3o Revertidos Cr\u00edticos*", d.blocosJust.join(nl));
+  }
+  out.push(
+    "", e(0x26A0) + " *Rotas para Aten\u00e7\u00e3o (Maior Falha de Entrega)*",
+    d.topFalhas.length ? d.topFalhas.join(nl) : "Nenhuma rota com falha registrada.",
+    "", e(0x1F6A8) + " *Rotas em Andamento na Rua (" + d.emRua.length + ")*",
+    d.emRua.length ? d.emRua.join(nl) : "Todas as rotas finalizadas.",
+    "", "_Relat\u00f3rio gerado automaticamente pelo Painel SRJ15._"
+  );
+  return out.join(nl);
+}
+gerarTextoReportHoraHora = function() {
+  const { rotasFiltradas: rotas, pacotesFiltrados: pacs } = obterDadosFiltrados();
+  const transp = document.getElementById("filtroTransportadora").value;
+  const ciclo = document.getElementById("filtroCiclo").value;
+  const escopo = [transp || "GERAL (todas)", ciclo].filter(Boolean).join(" - ");
+  const totalPac = rotas.reduce((s, r) => s + (r.total_pacotes || 0), 0) || pacs.length;
+  const entBase = rotas.reduce((s, r) => s + (r.entregues || 0), 0);
+  const pend = rotas.reduce((s, r) => s + (r.pendentes || 0), 0);
+  const fal = Math.max(rotas.reduce((s, r) => s + (r.falhas || 0), 0), pacs.length);
+  const amb = rotas.filter(r => r.is_ambulancia).length;
+  const novas = pacs.filter(x => x.situacao === "Nova falha").length;
+  const aguard = pacs.filter(x => x.situacao === "Aguardando retorno").length;
+  const trat = pacs.filter(x => x.situacao === "Em tratativa").length;
+  const alinh = pacs.filter(x => x.situacao === "Revers\u00e3o alinhada").length;
+  const rev = pacs.filter(x => x.situacao === "Revertido").length;
+  const naoRev = pacs.filter(x => x.situacao === "N\u00e3o Revertido").length;
+  const entEfet = entBase + rev;
+  const dsReal = totalPac > 0 ? ((entEfet / totalPac) * 100).toFixed(2).replace(".", ",") : "0,00";
+  const dsPoss = totalPac > 0 ? (((entEfet + pend) / totalPac) * 100).toFixed(2).replace(".", ",") : "0,00";
+  const rStem = rotas.filter(r => (r.stem_out_min || 0) > 0);
+  const medStem = rStem.length ? Math.round(rStem.reduce((s, r) => s + r.stem_out_min, 0) / rStem.length) : 0;
+  const fin = rotas.filter(r => r.situacao_operacional === "Finalizada");
+  const finOk = fin.filter(r => (r.orh_min || 0) > 0 && r.orh_min < 520).length;
+  const { linhasResumo, blocosJust } = montarSecaoMotivosReport(pacs);
+  const topFalhas = [...rotas].filter(r => (r.falhas || 0) > 0)
+    .sort((a, b) => (b.falhas - a.falhas) || (b.pendentes - a.pendentes)).slice(0, 5)
+    .map((r, i) => (i + 1) + ". " + r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + ") | Falhas: " + r.falhas + " | Pend: " + r.pendentes);
+  const emRua = rotas.filter(r => r.situacao_operacional !== "Finalizada")
+    .sort((a, b) => (b.orh_min || 0) - (a.orh_min || 0))
+    .map((r, i) => (i + 1) + ". " + r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + ") | ORH: " + formatarMinutosHHMM(r.orh_min) + " | Pend: " + r.pendentes + " | Falhas: " + r.falhas);
+  return montarCorpoReportHoraHora({
+    escopo, rotasLen: rotas.length, amb, dsReal, dsPoss, pend, entEfet, totalPac, fal,
+    medStem, finOk, finLen: fin.length, novas, aguard, trat, alinh, rev, naoRev,
+    linhasResumo, blocosJust, topFalhas, emRua
+  });
+};
+const _prevRenderTransp = renderizarTabelaTransportadoras;
+renderizarTabelaTransportadoras = function(rotas, pacotes) {
+  _prevRenderTransp(rotas, pacotes);
+  const tbody = document.querySelector("#tabelaTransportadoras tbody");
+  if (!tbody) return;
+  tbody.querySelectorAll("tr").forEach(tr => {
+    const tds = tr.querySelectorAll("td");
+    if (tds.length < 11) return;
+    const tot = parseFloat(tds[2].textContent) || 0;
+    const ent = parseFloat(tds[3].textContent) || 0;
+    const rev = parseFloat(tds[7].textContent) || 0;
+    const dsExato = tot > 0 ? ((ent + rev) / tot) * 100 : -1;
+    if (dsExato < 0) return;
+    const cor = dsExato >= 98.6 ? "#16a34a" : (dsExato >= 95.0 ? "#d97706" : "#dc2626");
+    const st = tds[10].querySelector("strong");
+    const bar = tds[10].querySelector(".ds-bar-fill");
+    if (st) st.style.color = cor;
+    if (bar) bar.style.background = cor;
+  });
+};
