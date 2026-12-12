@@ -21,7 +21,24 @@
         <input type="email" id="loginEmail" placeholder="seu.email@exemplo.com" required />
         <label>Senha</label>
         <input type="password" id="loginPassword" placeholder="********" required />
-        
+        <button type="submit" class="btn btn-primary btn-block" id="btnLogin">Entrar no Sistema</button>
+        <div id="loginError" class="error-msg hidden"></div>
+      </form>
+    </div>
+  </div>
+
+  <div id="appContainer" class="hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="station-pill">SRJ15</div>
+        <div>
+          <div class="topbar-title">MONITORAMENTO LAST MILE <span class="role-badge" id="userRoleBadge">GESTAO</span></div>
+          <div class="topbar-sub" id="syncStatusBar">Aguardando sincronizacao...</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btnColarRotas" class="btn btn-yellow admin-only">Colar Rotas ML</button>
+        <button id="btnSyncAgora" class="btn btn-green admin-only">Sync Base Teste</button>
         <button id="btnExportarExcel" class="btn btn-dark">Exportar Excel</button>
         <div class="clock-box">
           <div id="relogioHora">--:--:--</div>
@@ -133,4 +150,3 @@
   <script src="app.js"></script>
 </body>
 </html>
-
