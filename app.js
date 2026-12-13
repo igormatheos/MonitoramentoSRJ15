@@ -1430,3 +1430,479 @@ window.addEventListener("message", async (event) => {
     }, true);
   }
 })();
+// === ETAPA 3: ALERTA DE DIVERGENCIA, INCLUSAO MANUAL E COBRANCAS SEPARADAS ===
+function obterDivergenciasRotas(rotas) {
+  const dataAlvo = document.getElementById("filtroData")?.value || obterDataHojeISO();
+  const pacsDia = state.pacotes.filter(p => p.data_ocorrencia === dataAlvo);
+  const divergencias = [];
+
+  (rotas || []).forEach(r => {
+    const pacsRota = pacsDia.filter(p => p.rota === r.rota);
+    const faltantes = (Number(r.falhas) || 0) - pacsRota.length;
+    if (faltantes > 0) {
+      divergencias.push({
+        rota: r.rota,
+        transportadora: r.transportadora,
+        motorista: r.motorista || "-",
+        placa: r.placa || "-",
+        falhasRota: Number(r.falhas) || 0,
+        lidosPainel: pacsRota.length,
+        faltantes
+      });
+    }
+  });
+  return divergencias;
+}
+
+function renderizarBannerDivergencias(containerPai, divergencias) {
+  if (!containerPai) return;
+  let box = containerPai.querySelector(".alerta-divergencia-ids");
+  if (!divergencias || divergencias.length === 0) {
+    if (box) box.remove();
+    return;
+  }
+  if (!box) {
+    box = document.createElement("div");
+    box.className = "alerta-divergencia-ids";
+    box.style.cssText = "background:#fffbeb;border:1px solid #f59e0b;border-left:5px solid #d97706;border-radius:8px;padding:12px 14px;margin-bottom:14px;color:#78350f;";
+    containerPai.insertBefore(box, containerPai.firstChild);
+  }
+  const totalFaltantes = divergencias.reduce((acc, d) => acc + d.faltantes, 0);
+  const isAdmin = currentProfile?.role === "admin_srj15";
+
+  const itensHtml = divergencias.map(d =>
+    '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px dashed #fcd34d;">' +
+      '<div><strong>' + d.rota + '</strong> • ' + d.transportadora +
+      ' • Motorista: <strong>' + d.motorista + '</strong> (' + d.placa + ')' +
+      ' — <span style="color:#b45309;font-weight:700;">' + d.falhasRota + ' falhas na rota vs. ' + d.lidosPainel + ' IDs lidos (faltam ' + d.faltantes + ')</span></div>' +
+      (isAdmin ? '<button type="button" class="btn btn-yellow btn-sm" onclick="abrirModalIncluirPacote(\'' + d.rota + '\')">+ Incluir ID faltante</button>' : '') +
+    '</div>'
+  ).join("");
+
+  box.innerHTML =
+    '<div style="font-weight:700;margin-bottom:6px;">⚠️ Divergência de IDs: ' + divergencias.length + ' rota(s) com ' + totalFaltantes + ' pacote(s) não capturado(s)</div>' +
+    itensHtml;
+}
+
+function renderizarGridRotas(rotas, pacotes) {
+  const tbody = document.querySelector("#tabelaRotas tbody");
+  const tabela = document.getElementById("tabelaRotas");
+  const dataAlvo = document.getElementById("filtroData")?.value || obterDataHojeISO();
+  let lista = rotas;
+
+  if (lista.length === 0 && pacotes.length > 0) {
+    const mapR = new Map();
+    pacotes.forEach(p => {
+      if (!mapR.has(p.rota)) {
+        mapR.set(p.rota, {
+          rota: p.rota, transportadora: p.transportadora, motorista: p.motorista,
+          placa: p.placa, entregues: 0, pendentes: 0, falhas: 0, ds_rota: 0,
+          situacao_operacional: "Via Sync", ozh_min: 0, orh_min: 0,
+          stem_out_min: 0, is_ambulancia: false
+        });
+      }
+      mapR.get(p.rota).falhas++;
+    });
+    lista = Array.from(mapR.values());
+  }
+
+  const divergencias = obterDivergenciasRotas(lista);
+  if (tabela && tabela.parentElement) {
+    renderizarBannerDivergencias(tabela.parentElement, divergencias);
+  }
+
+  tbody.innerHTML = lista.map((r, idx) => {
+    const pacs = pacotes.filter(p => p.rota === r.rota);
+    const pacsDiaRota = state.pacotes.filter(p => p.data_ocorrencia === dataAlvo && p.rota === r.rota);
+    const faltantes = (Number(r.falhas) || 0) - pacsDiaRota.length;
+    const badgeDiv = faltantes > 0
+      ? ' <span style="display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;" title="Faltam ' + faltantes + ' ID(s) nesta rota">-' + faltantes + ' ID</span>'
+      : '';
+
+    const orhOk = r.situacao_operacional === "Finalizada" && r.orh_min > 0 && r.orh_min < 520;
+    const tempos = (r.ozh_min || r.orh_min)
+      ? '<small>OZH: <b>' + formatarMinutosHHMM(r.ozh_min) + '</b> | ORH: <b class="' +
+        (orhOk ? 'text-green' : '') + '">' + formatarMinutosHHMM(r.orh_min) +
+        '</b><br>Stem: <span class="text-amber">' + formatarMinutosHHMM(r.stem_out_min) + '</span></small>'
+      : "-";
+    const amb = r.is_ambulancia
+      ? '<br><span class="status-pill st-aguardando" style="font-size:10px;">AMBULANCIA</span>' : '';
+    const cob = pacs.length > 0
+      ? '<button class="btn btn-yellow btn-sm" onclick="abrirModalCobrancaRota(\'' +
+        r.rota + '\', \'' + r.transportadora + '\')">Cobrar</button>' : "-";
+    const rowsP = pacs.map(p =>
+      '<tr><td><strong>' + p.id_pacote + '</strong></td><td>' + p.motivo + '</td>' +
+      '<td>' + renderBadgeSituacao(p.situacao) + '</td>' +
+      '<td><button class="btn btn-primary btn-sm" onclick="abrirModalTratativa(\'' +
+      p.id_pacote + '\')">Tratar</button></td></tr>'
+    ).join("");
+    const sub = pacs.length === 0 ? '<p class="text-muted">Nenhum pacote.</p>'
+      : '<table class="data-table" style="margin-top:8px; background:#fff;">' +
+        '<thead><tr><th>ID Pacote</th><th>Motivo</th><th>Situacao</th><th>Acao</th></tr></thead>' +
+        '<tbody>' + rowsP + '</tbody></table>';
+    return '<tr style="cursor:pointer;" onclick="toggleDetalhesRota(\'det_' + idx + '\')">' +
+      '<td><strong>' + r.rota + '</strong>' + amb + '</td><td>' + r.transportadora + '</td>' +
+      '<td>' + (r.motorista || "-") + '</td><td>' + (r.placa || "-") + '</td>' +
+      '<td class="text-green">' + r.entregues + '</td><td>' + r.pendentes + '</td>' +
+      '<td class="' + ((r.falhas > 0 || pacs.length > 0) ? 'text-red' : '') + '">' +
+      '<strong>' + Math.max(r.falhas, pacs.length) + '</strong>' + badgeDiv + '</td><td>' + tempos + '</td>' +
+      '<td>' + (r.ds_rota ? r.ds_rota + "%" : "-") + '</td><td>' + r.situacao_operacional + '</td>' +
+      '<td onclick="event.stopPropagation()">' + cob + '</td></tr>' +
+      '<tr id="det_' + idx + '" class="expand-row hidden"><td colspan="11">' +
+      '<strong>Pacotes na rota ' + r.rota + ':</strong>' + sub + '</td></tr>';
+  }).join("") || '<tr><td colspan="11" class="text-muted">Nenhuma rota.</td></tr>';
+}
+
+function renderizarTabelaPacotes(pacotes) {
+  const tabela = document.getElementById("tabelaPacotes");
+  if (tabela && tabela.parentElement && currentProfile?.role === "admin_srj15") {
+    let barra = tabela.parentElement.querySelector(".barra-incluir-pacote");
+    if (!barra) {
+      barra = document.createElement("div");
+      barra.className = "barra-incluir-pacote";
+      barra.style.cssText = "display:flex;justify-content:flex-end;margin-bottom:10px;";
+      barra.innerHTML = '<button type="button" class="btn btn-primary btn-sm" onclick="abrirModalIncluirPacote()">+ Incluir Pacote Manual</button>';
+      tabela.parentElement.insertBefore(barra, tabela);
+    }
+  }
+
+  const tbody = tabela.querySelector("tbody");
+  tbody.innerHTML = pacotes.map(p =>
+    '<tr><td>' + p.data_ocorrencia + '</td>' +
+    '<td><strong>' + p.rota + '</strong></td>' +
+    '<td><code>' + p.id_pacote + '</code></td>' +
+    '<td>' + p.motivo + '</td>' +
+    '<td>' + (p.motorista || "-") + '<br><small class="text-muted">' + (p.placa || "") + '</small></td>' +
+    '<td>' + p.transportadora + '</td>' +
+    '<td>' + renderBadgeSituacao(p.situacao) + '</td>' +
+    '<td><button class="btn btn-primary btn-sm" onclick="abrirModalTratativa(\'' +
+    p.id_pacote + '\')">Atualizar</button></td></tr>'
+  ).join("") || '<tr><td colspan="8" class="text-muted">Nenhum pacote.</td></tr>';
+}
+
+function agruparPacotesPorRota(rotas, listaPacotes) {
+  const grupos = new Map();
+  listaPacotes.forEach(p => {
+    const chave = p.rota + "__" + p.transportadora;
+    if (!grupos.has(chave)) {
+      const infoRota = rotas.find(r => r.rota === p.rota) || {};
+      grupos.set(chave, {
+        rota: p.rota,
+        transportadora: p.transportadora,
+        motorista: p.motorista || infoRota.motorista || "-",
+        placa: p.placa || infoRota.placa || "-",
+        ds: infoRota.ds_rota ? infoRota.ds_rota + "%" : "-",
+        entregues: infoRota.entregues ?? "-",
+        pendentes: infoRota.pendentes ?? "-",
+        pacotes: []
+      });
+    }
+    grupos.get(chave).pacotes.push(p);
+  });
+  return Array.from(grupos.values());
+}
+
+function montarMensagemWhatsapp(g, tituloExtra) {
+  const nl = String.fromCharCode(10);
+  const lista = g.pacotes.map(p => "- ID: " + p.id_pacote + " - " + p.motivo).join(nl);
+  return [
+    "MONITORAMENTO LAST MILE - " + g.transportadora.toUpperCase() + (tituloExtra ? " (" + tituloExtra + ")" : ""), "",
+    "Rota: " + g.rota, "Motorista: " + g.motorista,
+    "Placa: " + g.placa, "DS da rota: " + g.ds,
+    "Entregues: " + g.entregues + " | Pendentes: " + g.pendentes + " | Falhas: " + g.pacotes.length,
+    "", "Motivos dos insucessos:", lista, "",
+    "Solicitamos o posicionamento sobre a tratativa e previsao de reversao."
+  ].join(nl);
+}
+
+window.copiarLembreteAguardando = async (rota, transportadora) => {
+  const pacs = state.pacotes.filter(p =>
+    p.rota === rota && p.transportadora === transportadora &&
+    p.situacao !== "Nova falha" && !["Revertido", "Não Revertido"].includes(p.situacao)
+  );
+  if (pacs.length === 0) return;
+  const infoRota = state.rotas.find(r => r.rota === rota) || {};
+  const g = {
+    rota, transportadora,
+    motorista: pacs[0]?.motorista || infoRota.motorista || "-",
+    placa: pacs[0]?.placa || infoRota.placa || "-",
+    ds: infoRota.ds_rota ? infoRota.ds_rota + "%" : "-",
+    entregues: infoRota.entregues ?? "-",
+    pendentes: infoRota.pendentes ?? "-",
+    pacotes: pacs
+  };
+  await navigator.clipboard.writeText(montarMensagemWhatsapp(g, "REFORCO DE COBRANCA"));
+  alert("Lembrete copiado para o WhatsApp (" + rota + " - " + pacs.length + " pacote(s))!");
+};
+
+function renderizarCentralCobrancas(rotas, pacotes) {
+  const container = document.getElementById("listaCobrancasAgrupadas");
+  container.style.display = "block";
+
+  const divergencias = obterDivergenciasRotas(rotas);
+  renderizarBannerDivergencias(container.parentElement, divergencias);
+
+  const novas = pacotes.filter(p => p.situacao === "Nova falha");
+  const aguardando = pacotes.filter(p => p.situacao !== "Nova falha" && !["Revertido", "Não Revertido"].includes(p.situacao));
+
+  const gruposNovas = agruparPacotesPorRota(rotas, novas);
+  const gruposAguardando = agruparPacotesPorRota(rotas, aguardando);
+
+  const htmlNovas = gruposNovas.map(g =>
+    '<div class="cobranca-card" style="border-top:4px solid #dc2626;"><div>' +
+    '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">' +
+    '<strong>' + g.transportadora + ' - ' + g.rota + '</strong>' +
+    '<span class="status-pill st-nova">' + g.pacotes.length + ' nova(s)</span></div>' +
+    '<pre>' + montarMensagemWhatsapp(g) + '</pre></div>' +
+    '<button class="btn btn-green btn-sm" onclick="abrirModalCobrancaRota(\'' +
+    g.rota + '\', \'' + g.transportadora + '\', \'Nova falha\')">Copiar Report WhatsApp</button></div>'
+  ).join("") || '<p class="text-muted">Nenhuma nova falha pendente de primeira cobranca.</p>';
+
+  const htmlAguardando = gruposAguardando.map(g => {
+    const linhasIds = g.pacotes.map(p => {
+      const hora = p.atualizado_em ? new Date(p.atualizado_em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : "";
+      return '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:5px 0;border-bottom:1px solid #f1f5f9;font-size:12px;">' +
+        '<div><code>' + p.id_pacote + '</code> • ' + p.motivo + (hora ? ' <span class="text-muted">(' + hora + ')</span>' : '') + '</div>' +
+        '<div style="display:flex;align-items:center;gap:4px;">' + renderBadgeSituacao(p.situacao) +
+        '<button type="button" class="btn btn-light btn-sm" style="padding:2px 6px;font-size:11px;" onclick="abrirModalTratativa(\'' + p.id_pacote + '\')">Tratar</button></div>' +
+      '</div>';
+    }).join("");
+
+    return '<div class="cobranca-card" style="border-top:4px solid #f59e0b;background:#fffdf7;"><div>' +
+      '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">' +
+      '<strong>' + g.transportadora + ' - ' + g.rota + '</strong>' +
+      '<span class="status-pill st-aguardando">' + g.pacotes.length + ' aguardando</span></div>' +
+      '<div style="font-size:12px;color:#475569;margin-bottom:8px;">Motorista: <b>' + g.motorista + '</b> | Placa: ' + g.placa + '</div>' +
+      '<div style="max-height:175px;overflow-y:auto;margin-bottom:10px;">' + linhasIds + '</div></div>' +
+      '<button type="button" class="btn btn-yellow btn-sm" onclick="copiarLembreteAguardando(\'' +
+      g.rota + '\', \'' + g.transportadora + '\')">Copiar Lembrete WhatsApp</button></div>';
+  }).join("") || '<p class="text-muted">Nenhum pacote aguardando retorno no momento.</p>';
+
+  container.innerHTML =
+    '<div style="margin-bottom:24px;">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;padding-bottom:6px;border-bottom:2px solid #fee2e2;">' +
+        '<h4 style="margin:0;color:#991b1b;">1. NOVAS FALHAS A COBRAR (' + novas.length + ' pacote(s) em ' + gruposNovas.length + ' rota(s))</h4>' +
+        '<span class="status-pill st-nova">Prioridade de Envio</span>' +
+      '</div>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px;">' + htmlNovas + '</div>' +
+    '</div>' +
+    '<div>' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;padding-bottom:6px;border-bottom:2px solid #fef3c7;">' +
+        '<h4 style="margin:0;color:#92400e;">2. AGUARDANDO RETORNO DAS TRANSPORTADORAS (' + aguardando.length + ' pacote(s) em ' + gruposAguardando.length + ' rota(s))</h4>' +
+        '<span class="status-pill st-aguardando">Acompanhamento WhatsApp</span>' +
+      '</div>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px;">' + htmlAguardando + '</div>' +
+    '</div>';
+
+  const tbodyHist = document.querySelector("#tabelaHistoricoCobrancas tbody");
+  if (tbodyHist) {
+    tbodyHist.innerHTML = state.cobrancas.map(c =>
+      '<tr><td>' + new Date(c.data_hora).toLocaleString("pt-BR") + '</td>' +
+      '<td><strong>' + c.transportadora + '</strong></td><td>' + c.rota + '</td>' +
+      '<td>' + (c.pacotes_incluidos || []).length + ' pacotes</td><td>' + c.gerado_por + '</td>' +
+      '<td><span class="status-pill st-revertido">' + c.resultado_envio + '</span></td>' +
+      '<td><button class="btn btn-light btn-sm" onclick="verTextoCobranca(\'' +
+      c.id + '\')">Ver</button></td></tr>'
+    ).join("");
+  }
+}
+
+window.abrirModalCobrancaRota = (rota, transportadora, modo) => {
+  const pacsNovos = state.pacotes.filter(p =>
+    p.rota === rota && p.transportadora === transportadora && p.situacao === "Nova falha"
+  );
+  const pacsAbertos = state.pacotes.filter(p =>
+    p.rota === rota && p.transportadora === transportadora &&
+    !["Revertido", "Não Revertido"].includes(p.situacao)
+  );
+  const pacs = (modo === "Nova falha" || pacsNovos.length > 0) ? pacsNovos : pacsAbertos;
+
+  const infoRota = state.rotas.find(r => r.rota === rota) || {};
+  cobrancaAtualModal = {
+    rota, transportadora,
+    motorista: pacs[0]?.motorista || infoRota.motorista || "-",
+    placa: pacs[0]?.placa || infoRota.placa || "-",
+    ds: infoRota.ds_rota ? infoRota.ds_rota + "%" : "-",
+    entregues: infoRota.entregues ?? "-",
+    pendentes: infoRota.pendentes ?? "-",
+    pacotes: pacs
+  };
+  document.getElementById("wppModalTitle").innerText =
+    "Cobranca - " + transportadora + " (" + rota + " • " + pacs.length + " pacote(s))";
+  document.getElementById("wppTextoGerado").value = montarMensagemWhatsapp(cobrancaAtualModal);
+  document.getElementById("modalWhatsapp").classList.remove("hidden");
+};
+
+(function() {
+  const oldBtn = document.getElementById("btnCopiarWppConfirmar");
+  if (oldBtn) {
+    const newBtn = oldBtn.cloneNode(true);
+    oldBtn.parentNode.replaceChild(newBtn, oldBtn);
+    newBtn.addEventListener("click", async () => {
+      if (!cobrancaAtualModal) return;
+      const texto = document.getElementById("wppTextoGerado").value;
+      await navigator.clipboard.writeText(texto);
+      await supabaseClient.from("cobrancas").insert({
+        transportadora: cobrancaAtualModal.transportadora, rota: cobrancaAtualModal.rota,
+        pacotes_incluidos: cobrancaAtualModal.pacotes.map(p => p.id_pacote),
+        conteudo_mensagem: texto, resultado_envio: "Copiado para WhatsApp",
+        gerado_por: currentProfile.nome_completo
+      });
+      const novos = cobrancaAtualModal.pacotes.filter(p => p.situacao === "Nova falha");
+      if (novos.length > 0) {
+        await supabaseClient.from("pacotes")
+          .update({ situacao: "Aguardando retorno", atualizado_em: new Date().toISOString() })
+          .in("id_pacote", novos.map(p => p.id_pacote));
+        await supabaseClient.from("historico").insert(novos.map(p => ({
+          id_pacote: p.id_pacote, rota: p.rota, transportadora: p.transportadora,
+          evento: "Cobranca gerada", situacao_anterior: "Nova falha",
+          situacao_nova: "Aguardando retorno", funcionario_responsavel: currentProfile.nome_completo,
+          observacoes: "Report copiado"
+        })));
+      }
+      fecharModal("modalWhatsapp");
+      await carregarTodosDados();
+      alert("Mensagem copiada e " + novos.length + " pacote(s) movido(s) para Aguardando retorno!");
+    });
+  }
+})();
+
+window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
+  if (currentProfile?.role !== "admin_srj15") return;
+  let modal = document.getElementById("modalIncluirPacote");
+  if (!modal) {
+    const styleTag = document.createElement("style");
+    styleTag.textContent = "#modalIncluirPacote:not(.hidden){display:flex !important;}";
+    document.head.appendChild(styleTag);
+
+    modal = document.createElement("div");
+    modal.id = "modalIncluirPacote";
+    modal.className = "modal-backdrop hidden";
+    modal.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,0.55);z-index:9999;align-items:center;justify-content:center;padding:16px;";
+    modal.innerHTML =
+      '<div class="modal-card" style="background:#fff;border-radius:12px;max-width:480px;width:100%;padding:20px;box-shadow:0 12px 32px rgba(0,0,0,0.25);">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">' +
+          '<h3 style="margin:0;">Incluir Pacote Manualmente</h3>' +
+          '<button type="button" class="btn btn-light btn-sm" onclick="fecharModal(\'modalIncluirPacote\')">X</button>' +
+        '</div>' +
+        '<div style="display:flex;flex-direction:column;gap:10px;">' +
+          '<div><label style="font-size:12px;font-weight:700;">Rota</label>' +
+          '<select id="incRotaSelect" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;"></select></div>' +
+          '<div id="incRotaCustomWrap" class="hidden"><label style="font-size:12px;font-weight:700;">Codigo da Rota</label>' +
+          '<input id="incRotaCustom" type="text" placeholder="Ex: B1_AM1" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;"></div>' +
+          '<div><label style="font-size:12px;font-weight:700;">ID do Pacote *</label>' +
+          '<input id="incIdPacote" type="text" placeholder="Ex: 48781678134" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;"></div>' +
+          '<div><label style="font-size:12px;font-weight:700;">Motivo do Insucesso *</label>' +
+          '<select id="incMotivoSelect" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;">' +
+            '<option value="Comprador ausente">Comprador ausente</option>' +
+            '<option value="Recusado pelo comprador">Recusado pelo comprador</option>' +
+            '<option value="Comércio fechado">Comércio fechado</option>' +
+            '<option value="Faltam dados do endereço">Faltam dados do endereço</option>' +
+            '<option value="Área inacessível">Área inacessível</option>' +
+            '<option value="Pacote de outra área">Pacote de outra área</option>' +
+            '<option value="Palavra-chave incorreta">Palavra-chave incorreta</option>' +
+            '<option value="Faltante">Faltante</option>' +
+            '<option value="Pacote avariado">Pacote avariado</option>' +
+            '<option value="O comprador mudou de endereço">O comprador mudou de endereço</option>' +
+            '<option value="Fraude">Fraude</option>' +
+          '</select></div>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">' +
+            '<div><label style="font-size:12px;font-weight:700;">Transportadora</label>' +
+            '<input id="incTransp" type="text" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;"></div>' +
+            '<div><label style="font-size:12px;font-weight:700;">Placa</label>' +
+            '<input id="incPlaca" type="text" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;"></div>' +
+          '</div>' +
+          '<div><label style="font-size:12px;font-weight:700;">Motorista</label>' +
+          '<input id="incMotorista" type="text" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;"></div>' +
+          '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">' +
+            '<button type="button" class="btn btn-light" onclick="fecharModal(\'modalIncluirPacote\')">Cancelar</button>' +
+            '<button type="button" id="btnSalvarPacoteManual" class="btn btn-primary">Salvar Pacote</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(modal);
+
+    document.getElementById("incRotaSelect").addEventListener("change", (e) => {
+      const val = e.target.value;
+      document.getElementById("incRotaCustomWrap").classList.toggle("hidden", val !== "__OUTRA__");
+      const rInfo = state.rotas.find(x => x.rota === val);
+      if (rInfo) {
+        document.getElementById("incTransp").value = rInfo.transportadora || "";
+        document.getElementById("incMotorista").value = rInfo.motorista || "";
+        document.getElementById("incPlaca").value = rInfo.placa || "";
+      }
+    });
+
+    document.getElementById("btnSalvarPacoteManual").addEventListener("click", async () => {
+      const selRota = document.getElementById("incRotaSelect").value;
+      const rota = (selRota === "__OUTRA__" ? document.getElementById("incRotaCustom").value : selRota).trim().toUpperCase();
+      const idPacote = document.getElementById("incIdPacote").value.trim();
+      const motivo = document.getElementById("incMotivoSelect").value;
+      const transportadora = normalizarTransportadora(document.getElementById("incTransp").value.trim());
+      const placa = document.getElementById("incPlaca").value.trim().toUpperCase();
+      const motorista = document.getElementById("incMotorista").value.trim();
+      const dataAlvo = document.getElementById("filtroData")?.value || obterDataHojeISO();
+
+      if (!rota || !idPacote) {
+        alert("Informe a Rota e o ID do Pacote.");
+        return;
+      }
+      if (state.pacotes.some(p => p.id_pacote === idPacote)) {
+        alert("Este ID de pacote (" + idPacote + ") ja esta cadastrado no painel!");
+        return;
+      }
+
+      const { error } = await supabaseClient.from("pacotes").insert({
+        id_pacote: idPacote,
+        data_ocorrencia: dataAlvo,
+        rota,
+        ordem: "-",
+        motivo,
+        motorista,
+        placa,
+        transportadora,
+        situacao: "Nova falha"
+      });
+      if (error) {
+        alert("Erro ao salvar pacote: " + error.message);
+        return;
+      }
+
+      await supabaseClient.from("historico").insert({
+        id_pacote: idPacote,
+        rota,
+        transportadora,
+        evento: "Falha incluida manualmente",
+        situacao_anterior: "-",
+        situacao_nova: "Nova falha",
+        funcionario_responsavel: currentProfile.nome_completo,
+        observacoes: "Motivo: " + motivo
+      });
+
+      fecharModal("modalIncluirPacote");
+      await carregarTodosDados();
+      alert("Pacote " + idPacote + " incluido com sucesso na rota " + rota + "!");
+    });
+  }
+
+  const dataAlvo = document.getElementById("filtroData")?.value || obterDataHojeISO();
+  const rotasDia = state.rotas.filter(r => r.data_leitura === dataAlvo);
+  const sel = document.getElementById("incRotaSelect");
+
+  const opcoes = rotasDia.map(r => {
+    const lidos = state.pacotes.filter(p => p.data_ocorrencia === dataAlvo && p.rota === r.rota).length;
+    const falt = (Number(r.falhas) || 0) - lidos;
+    const tag = falt > 0 ? " [FALTAM " + falt + " ID]" : "";
+    return '<option value="' + r.rota + '">' + r.rota + " - " + r.transportadora + " (" + (r.motorista || "-") + ")" + tag + "</option>";
+  });
+  opcoes.push('<option value="__OUTRA__">Outra rota (digitar manualmente)</option>');
+  sel.innerHTML = opcoes.join("");
+
+  document.getElementById("incIdPacote").value = "";
+  if (rotaPreSelecionada && rotasDia.some(r => r.rota === rotaPreSelecionada)) {
+    sel.value = rotaPreSelecionada;
+  }
+  sel.dispatchEvent(new Event("change"));
+  modal.classList.remove("hidden");
+  setTimeout(() => document.getElementById("incIdPacote").focus(), 100);
+};
