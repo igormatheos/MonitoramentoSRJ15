@@ -1906,3 +1906,111 @@ window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
   modal.classList.remove("hidden");
   setTimeout(() => document.getElementById("incIdPacote").focus(), 100);
 };
+// === AJUSTE VINCULO ROTAS AMBULANCIA (AMB_) ===
+function contarPacotesDaRota(r, pacsDia, rotasSet) {
+  const diretos = pacsDia.filter(p => p.rota === r.rota);
+  if (diretos.length > 0) return diretos;
+  if (r.is_ambulancia || String(r.rota || "").startsWith("AMB_")) {
+    return pacsDia.filter(p =>
+      !rotasSet.has(p.rota) &&
+      ((r.placa && p.placa === r.placa) || (r.motorista && p.motorista === r.motorista))
+    );
+  }
+  return [];
+}
+
+function obterDivergenciasRotas(rotas) {
+  const dt = document.getElementById("filtroData")?.value || obterDataHojeISO();
+  const pacsDia = state.pacotes.filter(p => p.data_ocorrencia === dt);
+  const rotasSet = new Set((rotas || []).map(r => r.rota));
+  const divergencias = [];
+
+  (rotas || []).forEach(r => {
+    const pacsRota = contarPacotesDaRota(r, pacsDia, rotasSet);
+    const faltantes = (Number(r.falhas) || 0) - pacsRota.length;
+    if (faltantes > 0) {
+      divergencias.push({
+        rota: r.rota,
+        transportadora: r.transportadora,
+        motorista: r.motorista || "-",
+        placa: r.placa || "-",
+        falhasRota: Number(r.falhas) || 0,
+        lidosPainel: pacsRota.length,
+        faltantes
+      });
+    }
+  });
+  return divergencias;
+}
+
+function renderizarGridRotas(rotas, pacotes) {
+  const tbody = document.querySelector("#tabelaRotas tbody");
+  const tabela = document.getElementById("tabelaRotas");
+  const dt = document.getElementById("filtroData")?.value || obterDataHojeISO();
+  const pacsDia = state.pacotes.filter(p => p.data_ocorrencia === dt);
+  let lista = rotas;
+
+  if (lista.length === 0 && pacotes.length > 0) {
+    const mapR = new Map();
+    pacotes.forEach(p => {
+      if (!mapR.has(p.rota)) {
+        mapR.set(p.rota, {
+          rota: p.rota, transportadora: p.transportadora, motorista: p.motorista,
+          placa: p.placa, entregues: 0, pendentes: 0, falhas: 0, ds_rota: 0,
+          situacao_operacional: "Via Sync", ozh_min: 0, orh_min: 0,
+          stem_out_min: 0, is_ambulancia: false
+        });
+      }
+      mapR.get(p.rota).falhas++;
+    });
+    lista = Array.from(mapR.values());
+  }
+
+  const rotasSet = new Set(lista.map(r => r.rota));
+  const divergencias = obterDivergenciasRotas(lista);
+  if (tabela && tabela.parentElement) {
+    renderizarBannerDivergencias(tabela.parentElement, divergencias);
+  }
+
+  tbody.innerHTML = lista.map((r, idx) => {
+    const pacsDiaRota = contarPacotesDaRota(r, pacsDia, rotasSet);
+    const idsRota = new Set(pacsDiaRota.map(p => p.id_pacote));
+    const pacs = pacotes.filter(p => p.rota === r.rota || idsRota.has(p.id_pacote));
+    const faltantes = (Number(r.falhas) || 0) - pacsDiaRota.length;
+    const badgeDiv = faltantes > 0
+      ? ' <span style="display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;" title="Faltam ' + faltantes + ' ID(s) nesta rota">-' + faltantes + ' ID</span>'
+      : '';
+
+    const orhOk = r.situacao_operacional === "Finalizada" && r.orh_min > 0 && r.orh_min < 520;
+    const tempos = (r.ozh_min || r.orh_min)
+      ? '<small>OZH: <b>' + formatarMinutosHHMM(r.ozh_min) + '</b> | ORH: <b class="' +
+        (orhOk ? 'text-green' : '') + '">' + formatarMinutosHHMM(r.orh_min) +
+        '</b><br>Stem: <span class="text-amber">' + formatarMinutosHHMM(r.stem_out_min) + '</span></small>'
+      : "-";
+    const amb = r.is_ambulancia
+      ? '<br><span class="status-pill st-aguardando" style="font-size:10px;">AMBULANCIA</span>' : '';
+    const cob = pacs.length > 0
+      ? '<button class="btn btn-yellow btn-sm" onclick="abrirModalCobrancaRota(\'' +
+        pacs[0].rota + '\', \'' + r.transportadora + '\')">Cobrar</button>' : "-";
+    const rowsP = pacs.map(p =>
+      '<tr><td><strong>' + p.id_pacote + '</strong></td><td>' + p.motivo + '</td>' +
+      '<td>' + renderBadgeSituacao(p.situacao) + '</td>' +
+      '<td><button class="btn btn-primary btn-sm" onclick="abrirModalTratativa(\'' +
+      p.id_pacote + '\')">Tratar</button></td></tr>'
+    ).join("");
+    const sub = pacs.length === 0 ? '<p class="text-muted">Nenhum pacote.</p>'
+      : '<table class="data-table" style="margin-top:8px; background:#fff;">' +
+        '<thead><tr><th>ID Pacote</th><th>Motivo</th><th>Situacao</th><th>Acao</th></tr></thead>' +
+        '<tbody>' + rowsP + '</tbody></table>';
+    return '<tr style="cursor:pointer;" onclick="toggleDetalhesRota(\'det_' + idx + '\')">' +
+      '<td><strong>' + r.rota + '</strong>' + amb + '</td><td>' + r.transportadora + '</td>' +
+      '<td>' + (r.motorista || "-") + '</td><td>' + (r.placa || "-") + '</td>' +
+      '<td class="text-green">' + r.entregues + '</td><td>' + r.pendentes + '</td>' +
+      '<td class="' + ((r.falhas > 0 || pacs.length > 0) ? 'text-red' : '') + '">' +
+      '<strong>' + Math.max(r.falhas, pacs.length) + '</strong>' + badgeDiv + '</td><td>' + tempos + '</td>' +
+      '<td>' + (r.ds_rota ? r.ds_rota + "%" : "-") + '</td><td>' + r.situacao_operacional + '</td>' +
+      '<td onclick="event.stopPropagation()">' + cob + '</td></tr>' +
+      '<tr id="det_' + idx + '" class="expand-row hidden"><td colspan="11">' +
+      '<strong>Pacotes na rota ' + r.rota + ':</strong>' + sub + '</td></tr>';
+  }).join("") || '<tr><td colspan="11" class="text-muted">Nenhuma rota.</td></tr>';
+}
