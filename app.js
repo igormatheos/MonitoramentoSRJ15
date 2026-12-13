@@ -54,9 +54,9 @@ async function carregarSessaoUsuario(user) {
   if (!isAdmin) { document.getElementById("grupoFiltroTransp").classList.add("hidden"); document.getElementById("syncStatusBar").innerText = "Acesso isolado: " + perfil.transportadora_nome; }
   await carregarTodosDados();
   if (isAdmin) {
-    await sincronizarBaseTesteCSV();
+    // sincronizarBaseTesteCSV desativado
     if (syncIntervalId) clearInterval(syncIntervalId);
-    syncIntervalId = setInterval(sincronizarBaseTesteCSV, 60000);
+    // interval desativado
   }
 }
 
@@ -118,7 +118,7 @@ function parsearCsvBaseTeste(csv, dataHojeISO) {
 document.getElementById("btnProcessarColagem").addEventListener("click", async () => {
   const texto = document.getElementById("textoColadoLogistics").value;
   if (!texto.trim()) return;
-  const hojeISO = obterDataHojeISO();
+  const hojeISO = document.getElementById("filtroData")?.value || obterDataHojeISO();
   const linhas = quebrarLinhasTexto(texto).map(l => l.trim()).filter(Boolean);
   const indicesRotas = [];
   for (let i = 0; i < linhas.length; i++) {
@@ -1230,3 +1230,45 @@ renderizarTabelaTransportadoras = function(rotas, pacotes) {
     if (bar) bar.style.background = cor;
   });
 };
+
+// === ETAPA 1: BOTAO LIMPAR DIA + TRAVA DE COLAGEM ===
+(function() {
+  const btnLimpar = document.getElementById("btnLimparFiltros");
+  if (btnLimpar && !document.getElementById("btnLimparDia")) {
+    const btnDia = document.createElement("button");
+    btnDia.id = "btnLimparDia";
+    btnDia.type = "button";
+    btnDia.className = "btn btn-dark admin-only";
+    btnDia.style.cssText = "background:#dc2626;color:#fff;margin-left:6px;";
+    btnDia.textContent = "Limpar Dia";
+    btnLimpar.insertAdjacentElement("afterend", btnDia);
+
+    btnDia.addEventListener("click", async () => {
+      if (currentProfile?.role !== "admin_srj15") return;
+      const dataAlvo = document.getElementById("filtroData")?.value || obterDataHojeISO();
+      const partes = dataAlvo.split("-");
+      const dataBR = partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : dataAlvo;
+      if (!confirm(`Apagar TODAS as rotas e pacotes do dia ${dataBR} no painel?`)) return;
+
+      const { error: errRotas } = await supabaseClient.from("rotas").delete().eq("data_leitura", dataAlvo).eq("base", "SRJ15");
+      const { error: errPacs } = await supabaseClient.from("pacotes").delete().eq("data_ocorrencia", dataAlvo);
+      if (errRotas || errPacs) {
+        alert("Erro ao limpar: " + (errRotas?.message || errPacs?.message));
+        return;
+      }
+      await carregarTodosDados();
+      alert(`Dados do dia ${dataBR} removidos com sucesso!`);
+    });
+  }
+
+  const btnColar = document.getElementById("btnProcessarColagem");
+  if (btnColar) {
+    btnColar.addEventListener("click", (e) => {
+      const txt = document.getElementById("textoColadoLogistics")?.value || "";
+      if (/\d{2}\/\d{2}\/\d{4}\t/.test(txt) && !txt.includes("bem-sucedido")) {
+        e.stopImmediatePropagation();
+        alert("Voce colou linhas de planilha! Este botao e apenas para a tela geral do Logistics (Ctrl+A na aba Todas as rotas).");
+      }
+    }, true);
+  }
+})();
