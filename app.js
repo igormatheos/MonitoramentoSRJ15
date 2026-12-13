@@ -2523,3 +2523,336 @@ function renderizarGridRotas(rotas, pacotes) {
       '</div>' +
       '<div style="background:#fff;border-radius:10px;padding:16px;box-shadow:0 1px 3px rgba(0,0,0,0.08);border-left:5px solid #f59e0b;">' +
         '<div style="display:flex;justify-content:space
+      // === ETAPA 5: CARD MEDIA PACOTES/HORA + COLUNA PAC/H + ABA DE ALERTAS ===
+(function inicializarProdutividadeEAlertas() {
+  if (window._etapa5AlertasAtiva) return;
+  window._etapa5AlertasAtiva = true;
+
+  const META_PAC_HORA = 5.0;
+  const MINUTOS_INATIVIDADE = 30;
+  const MAX_STEM_OUT_MIN = 90;
+
+  function obterMapaMovimento(dt) {
+    try { return JSON.parse(localStorage.getItem("SRJ15_MOV_ROTAS_" + dt) || "{}"); }
+    catch (_) { return {}; }
+  }
+
+  function salvarMapaMovimento(dt, mapa) {
+    try { localStorage.setItem("SRJ15_MOV_ROTAS_" + dt, JSON.stringify(mapa)); }
+    catch (_) {}
+  }
+
+  function atualizarRastreioRotas(rotas, dt) {
+    const mapa = obterMapaMovimento(dt);
+    const agora = Date.now();
+    let mudou = false;
+    (rotas || []).forEach(r => {
+      const prog = (Number(r.entregues) || 0) + (Number(r.falhas) || 0);
+      const reg = mapa[r.rota];
+      if (!reg || reg.prog !== prog) {
+        mapa[r.rota] = { prog, ts: agora };
+        mudou = true;
+      }
+    });
+    if (mudou) salvarMapaMovimento(dt, mapa);
+    return mapa;
+  }
+
+  function calcularMinutosZona(r) {
+    const ozh = Number(r.ozh_min) || 0;
+    if (ozh > 0) return ozh;
+    const orh = Number(r.orh_min) || 0;
+    const stem = Number(r.stem_out_min) || 0;
+    return Math.max(0, orh - stem);
+  }
+
+  function calcularPacotesPorHora(r) {
+    const ent = Number(r.entregues) || 0;
+    const minZona = calcularMinutosZona(r);
+    return minZona > 0 ? ent / (minZona / 60) : null;
+  }
+
+  function formatarTempoMin(mins) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return h > 0 ? (h + "h " + String(m).padStart(2, "0") + "m") : (m + " min");
+  }
+
+  function analisarRotasOperacao(rotas, dt) {
+    const mapaMov = atualizarRastreioRotas(rotas, dt);
+    const taxasValidas = [];
+    const inativas = [];
+    const baixaPerf = [];
+
+    (rotas || []).forEach(r => {
+      const ent = Number(r.entregues) || 0;
+      const pend = Number(r.pendentes) || 0;
+      const falhas = Number(r.falhas) || 0;
+      const stemOut = Number(r.stem_out_min) || 0;
+      const minZona = calcularMinutosZona(r);
+      const pacH = calcularPacotesPorHora(r);
+      const finalizada = String(r.situacao_operacional || "").toLowerCase() === "finalizada" || pend === 0;
+
+      if (pacH !== null && minZona >= 15) taxasValidas.push(pacH);
+
+      if (!finalizada && pend > 0) {
+        const reg = mapaMov[r.rota];
+        let minsParado = reg ? Math.floor((Date.now() - reg.ts) / 60000) : 0;
+        const ozh = Number(r.ozh_min) || 0;
+        if ((ent + falhas) === 0 && ozh >= MINUTOS_INATIVIDADE) {
+          minsParado = Math.max(minsParado, ozh);
+        }
+
+        const jaIniciou = (ent + falhas) > 0 || minZona > 0;
+        const alertaParada = jaIniciou && minsParado >= MINUTOS_INATIVIDADE;
+        const alertaStem = stemOut > MAX_STEM_OUT_MIN;
+
+        if (alertaParada || alertaStem) {
+          const gravidade = Math.max(alertaParada ? minsParado : 0, alertaStem ? stemOut : 0);
+          inativas.push({ ...r, minsParado, stemOut, alertaParada, alertaStem, gravidade, pacH, minZona });
+        }
+
+        if (minZona >= 30 && pacH !== null && pacH < META_PAC_HORA) {
+          baixaPerf.push({ ...r, pacH, minZona, minsParado });
+        }
+      }
+    });
+
+    inativas.sort((a, b) => b.gravidade - a.gravidade);
+    baixaPerf.sort((a, b) => a.pacH - b.pacH);
+
+    const mediaGeral = taxasValidas.length > 0
+      ? (taxasValidas.reduce((s, v) => s + v, 0) / taxasValidas.length)
+      : null;
+
+    return { mediaGeral, qtdMedidas: taxasValidas.length, inativas, baixaPerf };
+  }
+
+  function atualizarCardKpiMedia(analise) {
+    let card = document.getElementById("kpiCardMediaPacHora");
+    if (!card) {
+      const refCard = document.getElementById("kpiNaoRevertidos")?.closest(".kpi-card")
+        || document.querySelector(".kpi-card");
+      if (!refCard || !refCard.parentElement) return;
+
+      card = document.createElement("div");
+      card.id = "kpiCardMediaPacHora";
+      card.className = "kpi-card";
+      card.innerHTML =
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
+          '<span style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;">MÉDIA PACOTES / HORA</span>' +
+          '<span style="background:#fef3c7;color:#92400e;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;">Meta 5,0/h</span>' +
+        '</div>' +
+        '<div id="kpiMediaPacHoraVal" style="font-size:28px;font-weight:800;color:#334155;">-</div>' +
+        '<div id="kpiMediaPacHoraSub" style="font-size:12px;color:#64748b;margin-top:4px;">Aguardando rotas em zona</div>';
+      refCard.insertAdjacentElement("afterend", card);
+    }
+
+    const valEl = document.getElementById("kpiMediaPacHoraVal");
+    const subEl = document.getElementById("kpiMediaPacHoraSub");
+    if (valEl) {
+      valEl.textContent = analise.mediaGeral !== null
+        ? analise.mediaGeral.toFixed(1).replace(".", ",") + " /h"
+        : "-";
+      valEl.style.color = analise.mediaGeral === null
+        ? "#334155"
+        : (analise.mediaGeral >= META_PAC_HORA ? "#16a34a" : "#dc2626");
+    }
+    if (subEl) {
+      subEl.textContent = "Base: " + analise.qtdMedidas + " rota(s) em zona (OZH)";
+    }
+  }
+
+  window.copiarAlertaOperacionalWpp = async (tipo, rota) => {
+    const dt = document.getElementById("filtroData")?.value || obterDataHojeISO();
+    const { rotasFiltradas } = obterDadosFiltrados();
+    const analise = analisarRotasOperacao(rotasFiltradas, dt);
+    const r = (tipo === "inativa" ? analise.inativas : analise.baixaPerf).find(x => x.rota === rota);
+    if (!r) return;
+
+    const nl = String.fromCharCode(10);
+    const ritmo = r.pacH !== null ? r.pacH.toFixed(1).replace(".", ",") + " pac/h" : "0,0 pac/h";
+    let msg = "";
+
+    if (tipo === "inativa") {
+      const detalhes = [];
+      if (r.alertaStem) detalhes.push("Tempo de deslocamento (Stem Out): " + formatarTempoMin(r.stemOut) + " (limite: 1h 30m)");
+      if (r.alertaParada) detalhes.push("Tempo sem evolucao na rota: " + formatarTempoMin(r.minsParado));
+      const titulo = r.alertaStem && !r.alertaParada
+        ? "ALERTA DE MONITORAMENTO - DESLOCAMENTO ACIMA DE 1H30 (" + r.transportadora.toUpperCase() + ")"
+        : "ALERTA DE MONITORAMENTO - ROTA INATIVA (" + r.transportadora.toUpperCase() + ")";
+
+      msg = [
+        titulo, "",
+        "Rota: " + r.rota,
+        "Motorista: " + (r.motorista || "-"),
+        "Placa: " + (r.placa || "-"),
+        ...detalhes,
+        "Entregues: " + (r.entregues || 0) + " | Pendentes: " + (r.pendentes || 0) + " | Falhas: " + (r.falhas || 0), "",
+        "Por favor, verificar com o motorista se houve algum imprevisto e nos retornar."
+      ].join(nl);
+    } else {
+      msg = [
+        "ALERTA DE PRODUTIVIDADE - ABAIXO DA META (" + r.transportadora.toUpperCase() + ")", "",
+        "Rota: " + r.rota,
+        "Motorista: " + (r.motorista || "-"),
+        "Placa: " + (r.placa || "-"),
+        "Ritmo atual: " + ritmo + " (Meta: 5,0 pac/h)",
+        "Tempo em rota (OZH): " + formatarTempoMin(r.minZona),
+        "Entregues: " + (r.entregues || 0) + " | Pendentes: " + (r.pendentes || 0), "",
+        "Solicitamos apoio para acelerar a evolucao das entregas."
+      ].join(nl);
+    }
+
+    await navigator.clipboard.writeText(msg);
+    alert("Alerta da rota " + rota + " copiado para o WhatsApp!");
+  };
+
+  function garantirAbaAlertas() {
+    const primeiraTab = document.querySelector(".nav-tab");
+    const primeiroPainel = document.querySelector(".tab-panel");
+    if (!primeiraTab || !primeiroPainel) return null;
+
+    let btnAlertas = document.getElementById("tabBtnAlertasOperacionais");
+    if (!btnAlertas) {
+      btnAlertas = document.createElement("button");
+      btnAlertas.type = "button";
+      btnAlertas.id = "tabBtnAlertasOperacionais";
+      btnAlertas.className = "nav-tab";
+      btnAlertas.dataset.tab = "tabAlertasOperacionais";
+      btnAlertas.innerHTML = '🚨 Alertas <span id="badgeAlertasOperacionais" style="display:inline-block;background:#dc2626;color:#fff;border-radius:999px;padding:1px 7px;font-size:11px;font-weight:700;margin-left:4px;">0</span>';
+      primeiraTab.parentElement.appendChild(btnAlertas);
+
+      const painel = document.createElement("div");
+      painel.id = "tabAlertasOperacionais";
+      painel.className = "tab-panel";
+      primeiroPainel.parentElement.appendChild(painel);
+
+      btnAlertas.addEventListener("click", () => {
+        document.querySelectorAll(".nav-tab").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+        btnAlertas.classList.add("active");
+        painel.classList.add("active");
+        renderizarPainelAlertas();
+      });
+    }
+    return document.getElementById("tabAlertasOperacionais");
+  }
+
+  function renderizarPainelAlertas() {
+    const painel = garantirAbaAlertas();
+    const dt = document.getElementById("filtroData")?.value || obterDataHojeISO();
+    const { rotasFiltradas } = obterDadosFiltrados();
+    const analise = analisarRotasOperacao(rotasFiltradas, dt);
+
+    atualizarCardKpiMedia(analise);
+
+    const totalAlertas = analise.inativas.length + analise.baixaPerf.length;
+    const badge = document.getElementById("badgeAlertasOperacionais");
+    if (badge) {
+      badge.textContent = String(totalAlertas);
+      badge.style.background = totalAlertas > 0 ? "#dc2626" : "#64748b";
+    }
+    if (!painel) return;
+
+    const linhasInativas = analise.inativas.map(r => {
+      const tags = [];
+      if (r.alertaStem) {
+        tags.push('<span style="display:inline-block;background:#ffedd5;color:#9a3412;border:1px solid #fb923c;padding:2px 8px;border-radius:999px;font-weight:700;font-size:11px;margin:2px 0;">Stem Out: ' + formatarTempoMin(r.stemOut) + ' (&gt; 90m)</span>');
+      }
+      if (r.alertaParada) {
+        tags.push('<span style="display:inline-block;background:#fee2e2;color:#991b1b;border:1px solid #f87171;padding:2px 8px;border-radius:999px;font-weight:700;font-size:11px;margin:2px 0;">Sem evolucao: ' + formatarTempoMin(r.minsParado) + '</span>');
+      }
+      return '<tr>' +
+        '<td><strong>' + r.rota + '</strong></td>' +
+        '<td>' + r.transportadora + '</td>' +
+        '<td>' + (r.motorista || "-") + '<br><small class="text-muted">' + (r.placa || "-") + '</small></td>' +
+        '<td>' + tags.join("<br>") + '</td>' +
+        '<td class="text-green"><strong>' + (r.entregues || 0) + '</strong></td>' +
+        '<td><strong>' + (r.pendentes || 0) + '</strong></td>' +
+        '<td class="text-red">' + (r.falhas || 0) + '</td>' +
+        '<td><button type="button" class="btn btn-yellow btn-sm" onclick="copiarAlertaOperacionalWpp(\'inativa\', \'' + r.rota + '\')">Cobrar WhatsApp</button></td>' +
+      '</tr>';
+    }).join("") || '<tr><td colspan="8" class="text-muted">Nenhuma rota inativa (30+ min sem atualizacao ou Stem Out &gt; 90 min) no momento.</td></tr>';
+
+    const linhasBaixaPerf = analise.baixaPerf.map(r => {
+      const pacHFmt = r.pacH !== null ? r.pacH.toFixed(1).replace(".", ",") + " pac/h" : "0,0 pac/h";
+      return '<tr>' +
+        '<td><strong>' + r.rota + '</strong></td>' +
+        '<td>' + r.transportadora + '</td>' +
+        '<td>' + (r.motorista || "-") + '<br><small class="text-muted">' + (r.placa || "-") + '</small></td>' +
+        '<td><span style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;padding:2px 8px;border-radius:999px;font-weight:700;font-size:12px;">' + pacHFmt + '</span></td>' +
+        '<td>' + formatarTempoMin(r.minZona) + '</td>' +
+        '<td class="text-green"><strong>' + (r.entregues || 0) + '</strong></td>' +
+        '<td><strong>' + (r.pendentes || 0) + '</strong></td>' +
+        '<td><button type="button" class="btn btn-yellow btn-sm" onclick="copiarAlertaOperacionalWpp(\'perf\', \'' + r.rota + '\')">Alertar WhatsApp</button></td>' +
+      '</tr>';
+    }).join("") || '<tr><td colspan="8" class="text-muted">Todas as rotas ativas estao performando dentro ou acima da meta de 5,0 pac/h.</td></tr>';
+
+    painel.innerHTML =
+      '<div class="card" style="margin-bottom:18px;border-left:5px solid #dc2626;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
+          '<h3 style="margin:0;color:#991b1b;">1. ROTAS INATIVAS (30+ MIN SEM ATUALIZACAO OU STEM OUT &gt; 90 MIN)</h3>' +
+          '<span class="status-pill st-nova">' + analise.inativas.length + ' rota(s)</span>' +
+        '</div>' +
+        '<table class="data-table"><thead><tr>' +
+          '<th>Rota</th><th>Transportadora</th><th>Motorista / Placa</th><th>Motivo / Tempo</th><th>Entregues</th><th>Pendentes</th><th>Falhas</th><th>Acao</th>' +
+        '</tr></thead><tbody>' + linhasInativas + '</tbody></table>' +
+      '</div>' +
+      '<div class="card" style="border-left:5px solid #f59e0b;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
+          '<h3 style="margin:0;color:#92400e;">2. BAIXA PERFORMANCE (ABAIXO DE 5,0 PACOTES / HORA)</h3>' +
+          '<span class="status-pill st-aguardando">' + analise.baixaPerf.length + ' rota(s)</span>' +
+        '</div>' +
+        '<table class="data-table"><thead><tr>' +
+          '<th>Rota</th><th>Transportadora</th><th>Motorista / Placa</th><th>Ritmo Atual</th><th>Tempo Zona (OZH)</th><th>Entregues</th><th>Pendentes</th><th>Acao</th>' +
+        '</tr></thead><tbody>' + linhasBaixaPerf + '</tbody></table>' +
+      '</div>';
+  }
+
+  const origRenderGrid = window.renderizarGridRotas;
+  if (typeof origRenderGrid === "function") {
+    window.renderizarGridRotas = function(rotas, pacotes) {
+      origRenderGrid.apply(this, arguments);
+
+      const tabela = document.getElementById("tabelaRotas");
+      if (tabela) {
+        const trHead = tabela.querySelector("thead tr");
+        if (trHead && !trHead.querySelector(".th-pach")) {
+          const th = document.createElement("th");
+          th.className = "th-pach";
+          th.textContent = "PAC/H";
+          const thDs = Array.from(trHead.children).find(x => /DS\s*ROTA/i.test(x.textContent || ""));
+          if (thDs) trHead.insertBefore(th, thDs);
+          else trHead.appendChild(th);
+        }
+
+        const linhasPrincipais = Array.from(tabela.querySelectorAll("tbody > tr:not(.expand-row)"));
+        linhasPrincipais.forEach((tr, idx) => {
+          if (tr.children.length < 10) return;
+          const r = (rotas || [])[idx];
+          const pacH = r ? calcularPacotesPorHora(r) : null;
+          const txt = pacH !== null ? pacH.toFixed(1).replace(".", ",") + "/h" : "-";
+          const cor = pacH === null ? "#64748b" : (pacH >= META_PAC_HORA ? "#16a34a" : "#dc2626");
+
+          let td = tr.querySelector(".td-pach");
+          if (!td) {
+            td = document.createElement("td");
+            td.className = "td-pach";
+            tr.insertBefore(td, tr.children[8]);
+          }
+          td.innerHTML = '<strong style="color:' + cor + ';">' + txt + '</strong>';
+        });
+
+        tabela.querySelectorAll("tr.expand-row > td").forEach(td => td.setAttribute("colspan", "12"));
+      }
+
+      renderizarPainelAlertas();
+    };
+  }
+
+  setInterval(() => {
+    if (!currentProfile || !state?.rotas) return;
+    renderizarPainelAlertas();
+  }, 15000);
+})();
