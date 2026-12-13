@@ -483,6 +483,45 @@ function obterDadosFiltrados() {
   return { rotasFiltradas, pacotesFiltrados };
 }
 
+function calcularMetricasConsolidadas(rotas, pacotes) {
+  const totalPacotes = rotas.reduce((acc, r) => acc + (r.total_pacotes || 0), 0);
+  const entregues = rotas.reduce((acc, r) => acc + (r.entregues || 0), 0);
+  const pendentes = rotas.reduce((acc, r) => acc + (r.pendentes || 0), 0);
+  const falhasRotas = rotas.reduce((acc, r) => acc + (r.falhas || 0), 0);
+
+  const revertidos = pacotes.filter(p => p.situacao === "Revertido").length;
+  const naoRevertidos = pacotes.filter(p => p.situacao === "Não Revertido").length;
+  const pacotesAtivos = pacotes.filter(p => p.situacao !== "Revertido");
+
+  const falhasAtivas = Math.max(Math.max(0, falhasRotas - revertidos), pacotesAtivos.length);
+  const revPendentesSync = Math.max(0, falhasRotas - falhasAtivas);
+  const baseCalc = totalPacotes > 0 ? totalPacotes : (entregues + pendentes + falhasAtivas + revertidos);
+
+  const entreguesEfetivos = baseCalc > 0
+    ? Math.min(baseCalc, entregues + revPendentesSync)
+    : (entregues + revPendentesSync);
+  const possiveisEntregues = baseCalc > 0
+    ? Math.min(baseCalc, entreguesEfetivos + pendentes)
+    : (entreguesEfetivos + pendentes);
+
+  const dsReal = baseCalc > 0 ? ((entreguesEfetivos / baseCalc) * 100) : 0;
+  const dsPossivel = baseCalc > 0 ? ((possiveisEntregues / baseCalc) * 100) : 0;
+
+  return {
+    totalPacotes,
+    baseCalc,
+    entregues,
+    entreguesEfetivos,
+    possiveisEntregues,
+    pendentes,
+    falhasAtivas,
+    revertidos,
+    naoRevertidos,
+    dsReal,
+    dsPossivel
+  };
+}
+
 function renderizarTudo() {
   const { rotasFiltradas, pacotesFiltrados } = obterDadosFiltrados();
   renderizarKPIs(rotasFiltradas, pacotesFiltrados);
@@ -503,12 +542,8 @@ function renderizarTudo() {
 
 function renderizarKPIs(rotas, pacotes) {
   state.parametros.META_DS = "98.60";
-  const totalPacotes = rotas.reduce((acc, r) => acc + (r.total_pacotes || 0), 0);
-  const entregues = rotas.reduce((acc, r) => acc + (r.entregues || 0), 0);
-  const pendentes = rotas.reduce((acc, r) => acc + (r.pendentes || 0), 0);
-  const falhasRotas = rotas.reduce((acc, r) => acc + (r.falhas || 0), 0);
-  const revertidos = pacotes.filter(p => p.situacao === "Revertido").length;
-  const naoRevertidos = pacotes.filter(p => p.situacao === "Não Revertido").length;
+  const m = calcularMetricasConsolidadas(rotas, pacotes);
+
   const novasFalhas = pacotes.filter(p => p.situacao === "Nova falha").length;
   const aguardandoRet = pacotes.filter(p => p.situacao === "Aguardando retorno").length;
   const emTratativa = pacotes.filter(p => p.situacao === "Em tratativa").length;
@@ -516,19 +551,13 @@ function renderizarKPIs(rotas, pacotes) {
   const pendAprov = state.tratativas.filter(t => t.situacao_aprovacao === "Aguardando aprovação").length;
   document.getElementById("badgePendentesAprov").innerText = pendAprov;
 
-  const baseCalc = totalPacotes > 0 ? totalPacotes : pacotes.length;
-  const entreguesEfetivos = entregues + revertidos;
-  const possiveisEntregues = entreguesEfetivos + pendentes;
-  const dsReal = baseCalc > 0 ? ((entreguesEfetivos / baseCalc) * 100) : 0;
-  const dsPossivel = baseCalc > 0 ? ((possiveisEntregues / baseCalc) * 100) : 0;
-
   const elMeta = document.getElementById("kpiDsMeta");
   if (elMeta) elMeta.innerText = "Meta: 98,60%";
 
   const elDs = document.getElementById("kpiDsReal");
-  elDs.innerText = dsReal.toFixed(2).replace(".", ",") + "%";
-  const atingiu = dsReal >= 98.6;
-  elDs.style.color = atingiu ? "#16a34a" : (dsReal >= 97.0 ? "#d97706" : "#dc2626");
+  elDs.innerText = m.dsReal.toFixed(2).replace(".", ",") + "%";
+  const atingiu = m.dsReal >= 98.6;
+  elDs.style.color = atingiu ? "#16a34a" : (m.dsReal >= 97.0 ? "#d97706" : "#dc2626");
   const cardDs = elDs.closest(".kpi-card");
   if (cardDs) {
     cardDs.style.borderLeftColor = atingiu ? "#16a34a" : "#dc2626";
@@ -537,18 +566,24 @@ function renderizarKPIs(rotas, pacotes) {
       : "linear-gradient(135deg, #ffffff 75%, #fef2f2 100%)";
   }
 
-  document.getElementById("kpiDsSub").innerText = entreguesEfetivos + " de " + baseCalc + " pacotes";
-  document.getElementById("barDsReal").style.width = Math.min(100, dsReal) + "%";
+  document.getElementById("kpiDsSub").innerText = m.entreguesEfetivos + " de " + m.baseCalc + " pacotes";
+  document.getElementById("barDsReal").style.width = Math.min(100, m.dsReal) + "%";
 
   const elDsPoss = document.getElementById("kpiDsPossivel");
-  elDsPoss.innerText = dsPossivel.toFixed(2).replace(".", ",") + "%";
+  elDsPoss.innerText = m.dsPossivel.toFixed(2).replace(".", ",") + "%";
   if (elDsPoss.nextElementSibling) {
-    elDsPoss.nextElementSibling.innerText = "Se entregar " + pendentes + " pendentes (" + possiveisEntregues + "/" + baseCalc + ")";
+    elDsPoss.nextElementSibling.innerText = "Se entregar " + m.pendentes + " pendentes (" + m.possiveisEntregues + "/" + m.baseCalc + ")";
   }
 
   const qtdAmb = rotas.filter(r => r.is_ambulancia).length;
+  const rotasComFalhaAtiva = rotas.filter(r => {
+    const pR = pacotes.filter(p => p.rota === r.rota);
+    const revR = pR.filter(p => p.situacao === "Revertido").length;
+    const ativosR = pR.filter(p => p.situacao !== "Revertido").length;
+    return Math.max(Math.max(0, (Number(r.falhas) || 0) - revR), ativosR) > 0;
+  }).length;
   document.getElementById("kpiTotalRotas").innerText = rotas.length;
-  document.getElementById("kpiRotasFalhaSub").innerText = rotas.filter(r => r.falhas > 0).length + " com falha • " + qtdAmb + " Ambulancia";
+  document.getElementById("kpiRotasFalhaSub").innerText = rotasComFalhaAtiva + " com falha • " + qtdAmb + " Ambulancia";
 
   const rotasStem = rotas.filter(r => (r.stem_out_min || 0) > 0);
   const mediaStem = rotasStem.length > 0 ? Math.round(rotasStem.reduce((acc, r) => acc + r.stem_out_min, 0) / rotasStem.length) : 0;
@@ -556,16 +591,16 @@ function renderizarKPIs(rotas, pacotes) {
   document.getElementById("kpiStemOutMedio").innerText = formatarMinutosHHMM(mediaStem);
   document.getElementById("kpiOrhMetaSub").innerText = finAbaixoMeta + " de " + rotas.filter(r => r.situacao_operacional === "Finalizada").length + " fin. < 08:40h";
 
-  document.getElementById("kpiEntregues").innerText = entreguesEfetivos;
-  document.getElementById("kpiPendentes").innerText = pendentes;
-  document.getElementById("kpiTotalPacotesSub").innerText = "Total: " + baseCalc + " pacotes";
-  document.getElementById("kpiTotalFalhas").innerText = Math.max(falhasRotas, pacotes.length);
+  document.getElementById("kpiEntregues").innerText = m.entreguesEfetivos;
+  document.getElementById("kpiPendentes").innerText = m.pendentes;
+  document.getElementById("kpiTotalPacotesSub").innerText = "Total: " + m.baseCalc + " pacotes";
+  document.getElementById("kpiTotalFalhas").innerText = m.falhasAtivas;
   document.getElementById("kpiNovasFalhasSub").innerText = novasFalhas + " novas falhas";
   document.getElementById("kpiEmTratativa").innerText = emTratativa;
   document.getElementById("kpiRevAlinhada").innerText = revAlinhada;
   document.getElementById("kpiAguardandoRetSub").innerText = aguardandoRet + " aguardando retorno";
-  document.getElementById("kpiRevertidos").innerText = revertidos;
-  document.getElementById("kpiNaoRevertidos").innerText = naoRevertidos;
+  document.getElementById("kpiRevertidos").innerText = m.revertidos;
+  document.getElementById("kpiNaoRevertidos").innerText = m.naoRevertidos;
   document.getElementById("kpiAguardAprovSub").innerText = pendAprov + " aguardando aprovacao";
 }
 
@@ -630,16 +665,25 @@ function renderizarTabelaTransportadoras(rotas, pacotes) {
   const linhas = Array.from(nomes).map(nome => {
     const rT = rotas.filter(r => r.transportadora === nome);
     const pT = pacotes.filter(p => p.transportadora === nome);
-    const totalPac = rT.reduce((s, r) => s + (r.total_pacotes || 0), 0);
-    const ent = rT.reduce((s, r) => s + (r.entregues || 0), 0);
-    const pend = rT.reduce((s, r) => s + (r.pendentes || 0), 0);
-    const fal = Math.max(rT.reduce((s, r) => s + (r.falhas || 0), 0), pT.length);
-    const rev = pT.filter(p => p.situacao === "Revertido").length;
-    const naoRev = pT.filter(p => p.situacao === "Não Revertido").length;
-    const percFalha = totalPac > 0 ? Number(((fal / totalPac) * 100).toFixed(1)) : 0;
-    const percRev = pT.length > 0 ? Number(((rev / pT.length) * 100).toFixed(1)) : 0;
-    const ds = totalPac > 0 ? Number((((ent + rev) / totalPac) * 100).toFixed(1)) : -1;
-    return { nome, qtdRotas: rT.length, totalPac, ent, pend, fal, percFalha, rev, naoRev, percRev, ds };
+    const mT = calcularMetricasConsolidadas(rT, pT);
+    const totalOcorrencias = mT.falhasAtivas + mT.revertidos;
+    const percFalha = mT.totalPacotes > 0 ? Number(((mT.falhasAtivas / mT.totalPacotes) * 100).toFixed(1)) : 0;
+    const percRev = totalOcorrencias > 0 ? Number(((mT.revertidos / totalOcorrencias) * 100).toFixed(1)) : 0;
+    const ds = mT.totalPacotes > 0 ? Number(mT.dsReal.toFixed(1)) : -1;
+
+    return {
+      nome,
+      qtdRotas: rT.length,
+      totalPac: mT.totalPacotes,
+      ent: mT.entreguesEfetivos,
+      pend: mT.pendentes,
+      fal: mT.falhasAtivas,
+      percFalha,
+      rev: mT.revertidos,
+      naoRev: mT.naoRevertidos,
+      percRev,
+      ds
+    };
   });
 
   const mult = sortTransp.direcao === "asc" ? 1 : -1;
@@ -702,15 +746,19 @@ function obterDivergenciasRotas(rotas) {
 
   (rotas || []).forEach(r => {
     const pacsRota = contarPacotesDaRota(r, pacsDia, rotasSet);
-    const faltantes = (Number(r.falhas) || 0) - pacsRota.length;
+    const revRota = pacsRota.filter(p => p.situacao === "Revertido").length;
+    const ativosRota = pacsRota.filter(p => p.situacao !== "Revertido").length;
+    const falhasRotaAbertas = Math.max(0, (Number(r.falhas) || 0) - revRota);
+    const faltantes = falhasRotaAbertas - ativosRota;
+
     if (faltantes > 0) {
       divergencias.push({
         rota: r.rota,
         transportadora: r.transportadora,
         motorista: r.motorista || "-",
         placa: r.placa || "-",
-        falhasRota: Number(r.falhas) || 0,
-        lidosPainel: pacsRota.length,
+        falhasRota: falhasRotaAbertas,
+        lidosPainel: ativosRota,
         faltantes
       });
     }
@@ -776,7 +824,7 @@ function renderizarGridRotas(rotas, pacotes) {
           stem_out_min: 0, is_ambulancia: false
         });
       }
-      mapR.get(p.rota).falhas++;
+      if (p.situacao !== "Revertido") mapR.get(p.rota).falhas++;
     });
     lista = Array.from(mapR.values());
   }
@@ -791,7 +839,14 @@ function renderizarGridRotas(rotas, pacotes) {
     const pacsDiaRota = contarPacotesDaRota(r, pacsDia, rotasSet);
     const idsRota = new Set(pacsDiaRota.map(p => p.id_pacote));
     const pacs = pacotes.filter(p => p.rota === r.rota || idsRota.has(p.id_pacote));
-    const faltantes = (Number(r.falhas) || 0) - pacsDiaRota.length;
+
+    const revDiaRota = pacsDiaRota.filter(p => p.situacao === "Revertido").length;
+    const ativosDiaRota = pacsDiaRota.filter(p => p.situacao !== "Revertido").length;
+    const ativosExibidos = pacs.filter(p => p.situacao !== "Revertido").length;
+    const falhasRotaAbertas = Math.max(0, (Number(r.falhas) || 0) - revDiaRota);
+    const falhasExibidas = Math.max(falhasRotaAbertas, ativosExibidos);
+    const faltantes = falhasRotaAbertas - ativosDiaRota;
+
     const badgeDiv = faltantes > 0
       ? ' <span style="display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;" title="Faltam ' + faltantes + ' ID(s) nesta rota">-' + faltantes + ' ID</span>'
       : '';
@@ -799,6 +854,12 @@ function renderizarGridRotas(rotas, pacotes) {
     const pacH = calcularPacotesPorHora(r);
     const pacHTxt = pacH !== null ? pacH.toFixed(1).replace(".", ",") + "/h" : "-";
     const pacHCor = pacH === null ? "#64748b" : (pacH >= META_PAC_HORA ? "#16a34a" : "#dc2626");
+
+    const totalR = Number(r.total_pacotes) || 0;
+    const entR = Number(r.entregues) || 0;
+    const revPendSyncR = Math.max(0, (Number(r.falhas) || 0) - falhasRotaAbertas);
+    const entEfetR = totalR > 0 ? Math.min(totalR, entR + revPendSyncR) : (entR + revPendSyncR);
+    const dsRotaVal = totalR > 0 ? Number(((entEfetR / totalR) * 100).toFixed(2)) : (Number(r.ds_rota) || 0);
 
     const orhOk = r.situacao_operacional === "Finalizada" && r.orh_min > 0 && r.orh_min < 520;
     const tempos = (r.ozh_min || r.orh_min)
@@ -808,9 +869,12 @@ function renderizarGridRotas(rotas, pacotes) {
       : "-";
     const amb = r.is_ambulancia
       ? '<br><span class="status-pill st-aguardando" style="font-size:10px;">AMBULANCIA</span>' : '';
-    const cob = pacs.length > 0
+
+    const pacsCobraveis = pacs.filter(p => !["Revertido", "Não Revertido"].includes(p.situacao));
+    const cob = pacsCobraveis.length > 0
       ? '<button class="btn btn-yellow btn-sm" onclick="abrirModalCobrancaRota(\'' +
-        pacs[0].rota + '\', \'' + r.transportadora + '\')">Cobrar</button>' : "-";
+        pacsCobraveis[0].rota + '\', \'' + r.transportadora + '\')">Cobrar</button>' : "-";
+
     const rowsP = pacs.map(p =>
       '<tr><td><strong>' + p.id_pacote + '</strong></td><td>' + p.motivo + '</td>' +
       '<td>' + renderBadgeSituacao(p.situacao) + '</td>' +
@@ -824,11 +888,11 @@ function renderizarGridRotas(rotas, pacotes) {
     return '<tr style="cursor:pointer;" onclick="toggleDetalhesRota(\'det_' + idx + '\')">' +
       '<td><strong>' + r.rota + '</strong>' + amb + '</td><td>' + r.transportadora + '</td>' +
       '<td>' + (r.motorista || "-") + '</td><td>' + (r.placa || "-") + '</td>' +
-      '<td class="text-green">' + r.entregues + '</td><td>' + r.pendentes + '</td>' +
-      '<td class="' + ((r.falhas > 0 || pacs.length > 0) ? 'text-red' : '') + '">' +
-      '<strong>' + Math.max(r.falhas, pacs.length) + '</strong>' + badgeDiv + '</td><td>' + tempos + '</td>' +
+      '<td class="text-green">' + entEfetR + '</td><td>' + r.pendentes + '</td>' +
+      '<td class="' + (falhasExibidas > 0 ? 'text-red' : '') + '">' +
+      '<strong>' + falhasExibidas + '</strong>' + badgeDiv + '</td><td>' + tempos + '</td>' +
       '<td class="td-pach"><strong style="color:' + pacHCor + ';">' + pacHTxt + '</strong></td>' +
-      '<td>' + (r.ds_rota ? r.ds_rota + "%" : "-") + '</td><td>' + r.situacao_operacional + '</td>' +
+      '<td>' + (totalR > 0 || r.ds_rota ? dsRotaVal + "%" : "-") + '</td><td>' + r.situacao_operacional + '</td>' +
       '<td onclick="event.stopPropagation()">' + cob + '</td></tr>' +
       '<tr id="det_' + idx + '" class="expand-row hidden"><td colspan="12">' +
       '<strong>Pacotes na rota ' + r.rota + ':</strong>' + sub + '</td></tr>';
@@ -1313,35 +1377,42 @@ function montarSecaoMotivosReport(pacs) {
 
 function gerarTextoReportHoraHora() {
   const { rotasFiltradas: rotas, pacotesFiltrados: pacs } = obterDadosFiltrados();
+  const m = calcularMetricasConsolidadas(rotas, pacs);
   const transp = document.getElementById("filtroTransportadora").value;
   const ciclo = document.getElementById("filtroCiclo").value;
   const escopo = [transp || "GERAL (todas)", ciclo].filter(Boolean).join(" - ");
-  const totalPac = rotas.reduce((s, r) => s + (r.total_pacotes || 0), 0) || pacs.length;
-  const entBase = rotas.reduce((s, r) => s + (r.entregues || 0), 0);
-  const pend = rotas.reduce((s, r) => s + (r.pendentes || 0), 0);
-  const fal = Math.max(rotas.reduce((s, r) => s + (r.falhas || 0), 0), pacs.length);
   const amb = rotas.filter(r => r.is_ambulancia).length;
   const novas = pacs.filter(x => x.situacao === "Nova falha").length;
   const aguard = pacs.filter(x => x.situacao === "Aguardando retorno").length;
   const trat = pacs.filter(x => x.situacao === "Em tratativa").length;
   const alinh = pacs.filter(x => x.situacao === "Revers\u00e3o alinhada").length;
-  const rev = pacs.filter(x => x.situacao === "Revertido").length;
-  const naoRev = pacs.filter(x => x.situacao === "N\u00e3o Revertido").length;
-  const entEfet = entBase + rev;
-  const dsReal = totalPac > 0 ? ((entEfet / totalPac) * 100).toFixed(2).replace(".", ",") : "0,00";
-  const dsPoss = totalPac > 0 ? (((entEfet + pend) / totalPac) * 100).toFixed(2).replace(".", ",") : "0,00";
+  const dsReal = m.dsReal.toFixed(2).replace(".", ",");
+  const dsPoss = m.dsPossivel.toFixed(2).replace(".", ",");
   const rStem = rotas.filter(r => (r.stem_out_min || 0) > 0);
   const medStem = rStem.length ? Math.round(rStem.reduce((s, r) => s + r.stem_out_min, 0) / rStem.length) : 0;
   const fin = rotas.filter(r => r.situacao_operacional === "Finalizada");
   const finOk = fin.filter(r => (r.orh_min || 0) > 0 && r.orh_min < 520).length;
   const { linhasResumo, blocosJust } = montarSecaoMotivosReport(pacs);
 
-  const topFalhas = [...rotas].filter(r => (r.falhas || 0) > 0)
-    .sort((a, b) => (b.falhas - a.falhas) || (b.pendentes - a.pendentes)).slice(0, 5)
-    .map((r, i) => (i + 1) + ". " + r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + ") | Falhas: " + r.falhas + " | Pend: " + r.pendentes);
+  const topFalhas = [...rotas].map(r => {
+    const pR = pacs.filter(p => p.rota === r.rota);
+    const revR = pR.filter(p => p.situacao === "Revertido").length;
+    const ativosR = pR.filter(p => p.situacao !== "Revertido").length;
+    const falAtivasR = Math.max(Math.max(0, (Number(r.falhas) || 0) - revR), ativosR);
+    return { ...r, falAtivasR };
+  }).filter(r => r.falAtivasR > 0)
+    .sort((a, b) => (b.falAtivasR - a.falAtivasR) || (b.pendentes - a.pendentes)).slice(0, 5)
+    .map((r, i) => (i + 1) + ". " + r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + ") | Falhas: " + r.falAtivasR + " | Pend: " + r.pendentes);
+
   const emRua = rotas.filter(r => r.situacao_operacional !== "Finalizada")
     .sort((a, b) => (b.orh_min || 0) - (a.orh_min || 0))
-    .map((r, i) => (i + 1) + ". " + r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + ") | ORH: " + formatarMinutosHHMM(r.orh_min) + " | Pend: " + r.pendentes + " | Falhas: " + r.falhas);
+    .map((r, i) => {
+      const pR = pacs.filter(p => p.rota === r.rota);
+      const revR = pR.filter(p => p.situacao === "Revertido").length;
+      const ativosR = pR.filter(p => p.situacao !== "Revertido").length;
+      const falAtivasR = Math.max(Math.max(0, (Number(r.falhas) || 0) - revR), ativosR);
+      return (i + 1) + ". " + r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + ") | ORH: " + formatarMinutosHHMM(r.orh_min) + " | Pend: " + r.pendentes + " | Falhas: " + falAtivasR;
+    });
 
   const nl = String.fromCharCode(10);
   const e = (cp) => String.fromCodePoint(cp);
@@ -1351,14 +1422,14 @@ function gerarTextoReportHoraHora() {
     e(0x1F4CA) + " *Resumo Operacional*",
     "- Rotas: " + rotas.length + " (Ambul\u00e2ncias: " + amb + ")",
     "- DS Real: *" + dsReal + "%* (Meta 98,60%)",
-    "- DS Poss\u00edvel: *" + dsPoss + "%* (entregando os " + pend + " pendentes)",
-    "- Entregues: " + entEfet + " / " + totalPac + " pacotes",
-    "- Falhas: " + fal + " | Pendentes: " + pend,
+    "- DS Poss\u00edvel: *" + dsPoss + "%* (entregando os " + m.pendentes + " pendentes)",
+    "- Entregues: " + m.entreguesEfetivos + " / " + m.baseCalc + " pacotes",
+    "- Falhas: " + m.falhasAtivas + " | Pendentes: " + m.pendentes,
     "- Stem Out M\u00e9dio: " + formatarMinutosHHMM(medStem) + " | ORH < 08:40h: " + finOk + "/" + fin.length, "",
     e(0x1F6E0) + " *Status das Tratativas (Insucessos)*",
     "- Nova falha: " + novas + " | Aguardando retorno: " + aguard,
     "- Em tratativa: " + trat + " | Revers\u00e3o alinhada: " + alinh,
-    "- Revertidos: *" + rev + "* | N\u00e3o Revertidos: *" + naoRev + "*", "",
+    "- Revertidos: *" + m.revertidos + "* | N\u00e3o Revertidos: *" + m.naoRevertidos + "*", "",
     e(0x1F4CB) + " *Motivos de Insucesso (Total vs. N\u00e3o Revertidos)*",
     linhasResumo.length ? linhasResumo.join(nl) : "Nenhum insucesso registrado."
   ];
@@ -1603,8 +1674,10 @@ window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
   const sel = document.getElementById("incRotaSelect");
 
   const opcoes = rotasDia.map(r => {
-    const lidos = state.pacotes.filter(p => p.data_ocorrencia === dataAlvo && p.rota === r.rota).length;
-    const falt = (Number(r.falhas) || 0) - lidos;
+    const pacsR = state.pacotes.filter(p => p.data_ocorrencia === dataAlvo && p.rota === r.rota);
+    const revR = pacsR.filter(p => p.situacao === "Revertido").length;
+    const ativosR = pacsR.filter(p => p.situacao !== "Revertido").length;
+    const falt = Math.max(0, (Number(r.falhas) || 0) - revR) - ativosR;
     const tag = falt > 0 ? " [FALTAM " + falt + " ID]" : "";
     return '<option value="' + r.rota + '">' + r.rota + " - " + r.transportadora + " (" + (r.motorista || "-") + ")" + tag + "</option>";
   });
@@ -1651,14 +1724,8 @@ window.fecharDiaGerarPlanilha = async () => {
   try {
     const agoraBR = new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
     const dataBR = dt.split("-").reverse().join("/");
-
-    const entreguesDia = rotasDia.reduce((s, r) => s + (Number(r.entregues) || 0), 0);
-    const pendentesDia = rotasDia.reduce((s, r) => s + (Number(r.pendentes) || 0), 0);
-    const falhasDia = rotasDia.reduce((s, r) => s + (Number(r.falhas) || 0), 0);
-    const totalPacDia = entreguesDia + pendentesDia + falhasDia;
-    const dsRealDia = totalPacDia > 0
-      ? ((entreguesDia / totalPacDia) * 100).toFixed(2).replace(".", ",") + "%"
-      : "0,00%";
+    const mDia = calcularMetricasConsolidadas(rotasDia, pacsDia);
+    const dsRealDia = mDia.dsReal.toFixed(2).replace(".", ",") + "%";
 
     const cabecalho = [
       "Data", "Ciclo", "Rota", "Transportadora", "Motorista", "Placa",
