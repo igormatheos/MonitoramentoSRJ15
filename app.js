@@ -1272,3 +1272,161 @@ renderizarTabelaTransportadoras = function(rotas, pacotes) {
     }, true);
   }
 })();
+
+// === ETAPA 2A: RECEPCAO AUTOMATICA DO ROBO LOGISTICS ===
+window.name = "SRJ15_PAINEL";
+
+async function aplicarPacoteSyncLogistics(payload) {
+  if (currentProfile?.role !== "admin_srj15") return { ok: false, erro: "Apenas gestao" };
+  const dataAlvo = document.getElementById("filtroData")?.value || obterDataHojeISO();
+  let qtdRotas = 0;
+  let qtdNovos = 0;
+
+  if (payload.textoRotas && payload.textoRotas.trim()) {
+    const linhas = quebrarLinhasTexto(payload.textoRotas).map(l => l.trim()).filter(Boolean);
+    const indicesRotas = [];
+    for (let i = 0; i < linhas.length; i++) {
+      const l = linhas[i].toLowerCase();
+      if (linhas[i].includes("· #") || l === "rota não planejada" || l === "rota nao planejada") indicesRotas.push(i);
+    }
+    const mapaRotas = new Map();
+    let contAmb = 0;
+    for (let k = 0; k < indicesRotas.length; k++) {
+      const inicio = indicesRotas[k];
+      const fim = k + 1 < indicesRotas.length ? indicesRotas[k + 1] : linhas.length;
+      const blocoLinhas = linhas.slice(inicio, fim);
+      const blocoTexto = blocoLinhas.join(" | ");
+      const linhaTitulo = blocoLinhas[0];
+      const isAmb = linhaTitulo.toLowerCase().includes("planejada") || !linhaTitulo.includes("· #");
+
+      let transpBruta = ""; let placa = "";
+      const idxPonto = blocoLinhas.findIndex((l, idx) => idx > 0 && idx < 6 && l === "·");
+      if (idxPonto > 0) { transpBruta = blocoLinhas[idxPonto - 1] || ""; placa = blocoLinhas[idxPonto + 1] || ""; }
+      else if (blocoLinhas[1] && blocoLinhas[1].includes("·")) { const pT = blocoLinhas[1].split("·").map(s => s.trim()); transpBruta = pT[0] || ""; placa = pT[1] || ""; }
+      const transportadora = normalizarTransportadora(transpBruta);
+
+      let rotaCodigo = ""; let ciclo = "";
+      if (isAmb) { contAmb++; rotaCodigo = "AMB_" + (placa || contAmb); ciclo = "AMBULANCIA"; }
+      else { rotaCodigo = linhaTitulo.split("· #")[0].trim().toUpperCase(); ciclo = rotaCodigo.includes("_") ? rotaCodigo.split("_")[1] : ""; }
+
+      let motorista = "";
+      const idxSrj = blocoLinhas.findIndex(l => l.startsWith("SRJ15"));
+      if (idxSrj !== -1) {
+        for (let j = idxSrj + 1; j < Math.min(blocoLinhas.length, idxSrj + 5); j++) {
+          const cand = blocoLinhas[j];
+          if (cand !== "·" && cand !== "AM1" && cand !== "PM1" && cand !== "MLP") { motorista = cand; break; }
+        }
+      }
+
+      const linhaResumo = blocoLinhas.find(l => l.includes("pendente") && l.includes("bem-sucedido")) || blocoTexto;
+      const pend = extrairNumeroAntesDe(linhaResumo, "pendente");
+      const fal = extrairNumeroAntesDe(linhaResumo, "com falha");
+      const ent = extrairNumeroAntesDe(linhaResumo, "bem-sucedido");
+      const total = pend + fal + ent;
+      const ds = total > 0 ? Number(((ent / total) * 100).toFixed(2)) : 0;
+
+      const ozhMin = extrairHorarioBloco(blocoLinhas, "OZH");
+      const orhMin = extrairHorarioBloco(blocoLinhas, "ORH");
+      const stemOutMin = (orhMin > 0 && ozhMin > 0 && orhMin >= ozhMin) ? (orhMin - ozhMin) : 0;
+      const situacaoOp = (blocoTexto.toLowerCase().includes("finalizada") || blocoTexto.toLowerCase().includes("conclu")) ? "Finalizada" : "Em andamento";
+
+      mapaRotas.set(rotaCodigo, {
+        data_leitura: dataAlvo, base: "SRJ15", rota: rotaCodigo, ciclo, transportadora, motorista, placa,
+        total_pacotes: total, entregues: ent, pendentes: pend, falhas: fal, ds_rota: ds,
+        situacao_operacional: situacaoOp, ozh_min: ozhMin, orh_min: orhMin, stem_out_min: stemOutMin,
+        is_ambulancia: isAmb, ultima_atualizacao: new Date().toISOString()
+      });
+    }
+    const rotasExtraidas = Array.from(mapaRotas.values());
+    if (rotasExtraidas.length > 0) {
+      const { error } = await supabaseClient.from("rotas").upsert(rotasExtraidas, { onConflict: "data_leitura,base,rota" });
+      if (error) return { ok: false, erro: error.message };
+      qtdRotas = rotasExtraidas.length;
+    }
+  }
+
+  if (Array.isArray(payload.pacotesFalha) && payload.pacotesFalha.length > 0) {
+    const mapEx = {};
+    state.pacotes.forEach(p => { mapEx[p.id_pacote] = p; });
+    const novos = [];
+    const hist = [];
+
+    for (const item of payload.pacotesFalha) {
+      const idPac = String(item.id_pacote || "").trim();
+      if (!idPac) continue;
+      const transpNorm = normalizarTransportadora(item.transportadora || "");
+      const motivoLimpo = item.motivo || "Motivo não informado";
+
+      if (!mapEx[idPac]) {
+        novos.push({
+          id_pacote: idPac, data_ocorrencia: dataAlvo, rota: item.rota || "",
+          ordem: "-", motivo: motivoLimpo, motorista: item.motorista || "",
+          placa: item.placa || "", transportadora: transpNorm, situacao: "Nova falha"
+        });
+        hist.push({
+          id_pacote: idPac, rota: item.rota || "", transportadora: transpNorm,
+          evento: "Nova falha identificada", situacao_anterior: "-", situacao_nova: "Nova falha",
+          funcionario_responsavel: "Robo Logistics", observacoes: "Motivo: " + motivoLimpo
+        });
+      } else if (mapEx[idPac].motivo === "Motivo não informado" && motivoLimpo !== "Motivo não informado") {
+        await supabaseClient.from("pacotes").update({ motivo: motivoLimpo }).eq("id_pacote", idPac);
+      }
+    }
+
+    if (novos.length > 0) {
+      const { error: errP } = await supabaseClient.from("pacotes").upsert(novos, { onConflict: "id_pacote" });
+      if (errP) return { ok: false, erro: errP.message };
+      await supabaseClient.from("historico").insert(hist);
+      qtdNovos = novos.length;
+    }
+  }
+
+  await carregarTodosDados();
+
+  let badge = document.getElementById("badgeRoboSync");
+  if (!badge) {
+    const titleEl = document.querySelector(".topbar-title");
+    if (titleEl) {
+      badge = document.createElement("span");
+      badge.id = "badgeRoboSync";
+      badge.style.cssText = "background:#16a34a;color:#fff;font-size:11px;padding:3px 8px;border-radius:6px;margin-left:8px;font-weight:600;";
+      titleEl.appendChild(badge);
+    }
+  }
+  if (badge) {
+    badge.textContent = "Robo Sync: " + new Date().toLocaleTimeString("pt-BR") + " (" + qtdRotas + " rotas | +" + qtdNovos + " falhas)";
+  }
+
+  return { ok: true, rotas: qtdRotas, novosPacotes: qtdNovos };
+}
+
+window.addEventListener("message", async (event) => {
+  if (event.origin !== "https://envios.adminml.com") return;
+  if (!event.data || event.data.type !== "SRJ15_SYNC_PAYLOAD") return;
+  const res = await aplicarPacoteSyncLogistics(event.data);
+  if (event.source) {
+    event.source.postMessage({ type: "SRJ15_SYNC_ACK", ...res }, event.origin);
+  }
+});
+
+(function() {
+  const btnColar = document.getElementById("btnProcessarColagem");
+  if (btnColar) {
+    btnColar.addEventListener("click", async (e) => {
+      const txt = (document.getElementById("textoColadoLogistics")?.value || "").trim();
+      if (txt.startsWith("{") && txt.includes('"SRJ15_SYNC_PAYLOAD"')) {
+        e.stopImmediatePropagation();
+        try {
+          const obj = JSON.parse(txt);
+          const res = await aplicarPacoteSyncLogistics(obj);
+          if (!res.ok) { alert("Erro: " + res.erro); return; }
+          fecharModal("modalColarRotas");
+          document.getElementById("textoColadoLogistics").value = "";
+          alert("Sincronizado! " + res.rotas + " rotas e +" + res.novosPacotes + " novos insucessos.");
+        } catch (err) {
+          alert("JSON invalido: " + err.message);
+        }
+      }
+    }, true);
+  }
+})();
