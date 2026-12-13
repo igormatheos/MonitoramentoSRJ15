@@ -2014,3 +2014,134 @@ function renderizarGridRotas(rotas, pacotes) {
       '<strong>Pacotes na rota ' + r.rota + ':</strong>' + sub + '</td></tr>';
   }).join("") || '<tr><td colspan="11" class="text-muted">Nenhuma rota.</td></tr>';
 }
+// === ETAPA 4: FECHAMENTO DO DIA EM CSV PARA GOOGLE SHEETS ===
+(function inicializarFechamentoCSV() {
+  function escCsv(valor) {
+    return '"' + String(valor ?? "").replace(/\r?\n/g, " ").replace(/"/g, '""') + '"';
+  }
+
+  window.fecharDiaGerarPlanilha = async () => {
+    if (currentProfile?.role !== "admin_srj15") return;
+
+    const dt = document.getElementById("filtroData")?.value || obterDataHojeISO();
+    const rotasDia = state.rotas.filter(r => r.data_leitura === dt);
+    const pacsDia = state.pacotes.filter(p => p.data_ocorrencia === dt);
+
+    if (rotasDia.length === 0 && pacsDia.length === 0) {
+      alert("Nao ha dados na data " + dt + " para fechar.");
+      return;
+    }
+
+    const ok = confirm(
+      "Deseja gerar o CSV oficial de fechamento do dia " + dt + "?\n\n" +
+      "• Rotas analisadas: " + rotasDia.length + "\n" +
+      "• Pacotes com insucesso: " + pacsDia.length + "\n\n" +
+      "Depois basta importar o arquivo na aba 'Importar' da sua planilha Historico Operacional SRJ15."
+    );
+    if (!ok) return;
+
+    const btn = document.getElementById("btnFecharDiaPlanilha");
+    const txtOrig = btn ? btn.innerHTML : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = "Gerando CSV...";
+    }
+
+    try {
+      const agoraBR = new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
+      const dataBR = dt.split("-").reverse().join("/");
+
+      const entreguesDia = rotasDia.reduce((s, r) => s + (Number(r.entregues) || 0), 0);
+      const pendentesDia = rotasDia.reduce((s, r) => s + (Number(r.pendentes) || 0), 0);
+      const falhasDia = rotasDia.reduce((s, r) => s + (Number(r.falhas) || 0), 0);
+      const totalPacDia = entreguesDia + pendentesDia + falhasDia;
+      const dsRealDia = totalPacDia > 0
+        ? ((entreguesDia / totalPacDia) * 100).toFixed(2).replace(".", ",") + "%"
+        : "0,00%";
+
+      const cabecalho = [
+        "Data", "Ciclo", "Rota", "Transportadora", "Motorista", "Placa",
+        "ID Pacote", "Motivo Insucesso", "Situacao Final",
+        "Entregues Rota", "Pendentes Rota", "Falhas Rota",
+        "DS Rota (%)", "DS Real Dia (%)", "Fechado Por", "Fechado Em"
+      ];
+
+      const linhas = pacsDia.map(p => {
+        const rInfo = rotasDia.find(r => r.rota === p.rota)
+          || rotasDia.find(r => (r.is_ambulancia || String(r.rota || "").startsWith("AMB_")) && ((r.placa && r.placa === p.placa) || (r.motorista && r.motorista === p.motorista)))
+          || {};
+        const ciclo = (String(p.rota || "").match(/_(AM\d*|PM\d*|SD\d*)/i)?.[1] || "-").toUpperCase();
+        const dsRotaFmt = rInfo.ds_rota ? String(rInfo.ds_rota).replace(".", ",") + "%" : "-";
+
+        return [
+          dataBR,
+          ciclo,
+          p.rota || "",
+          p.transportadora || rInfo.transportadora || "",
+          p.motorista || rInfo.motorista || "",
+          p.placa || rInfo.placa || "",
+          String(p.id_pacote || ""),
+          p.motivo || "",
+          p.situacao || "",
+          rInfo.entregues ?? "-",
+          rInfo.pendentes ?? "-",
+          rInfo.falhas ?? "-",
+          dsRotaFmt,
+          dsRealDia,
+          currentProfile.nome_completo,
+          agoraBR
+        ].map(escCsv).join(",");
+      });
+
+      const csvConteudo = "\uFEFF" + [cabecalho.map(escCsv).join(","), ...linhas].join("\r\n");
+      const blob = new Blob([csvConteudo], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "Fechamento_SRJ15_" + dt + ".csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+
+      await supabaseClient.from("historico").insert({
+        id_pacote: "FECHAMENTO_" + dt,
+        rota: "TODAS",
+        transportadora: "SRJ15",
+        evento: "Fechamento diario CSV exportado",
+        situacao_anterior: "-",
+        situacao_nova: "DS " + dsRealDia,
+        funcionario_responsavel: currentProfile.nome_completo,
+        observacoes: rotasDia.length + " rotas | " + pacsDia.length + " falhas exportadas em CSV"
+      });
+    } catch (err) {
+      alert("Erro ao gerar CSV de fechamento: " + err.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = txtOrig;
+      }
+    }
+  };
+
+  setInterval(() => {
+    if (!currentProfile || currentProfile.role !== "admin_srj15") return;
+    const existente = document.getElementById("btnFecharDiaPlanilha");
+    if (existente) {
+      existente.onclick = window.fecharDiaGerarPlanilha;
+      return;
+    }
+
+    const btnExcel = Array.from(document.querySelectorAll("button"))
+      .find(b => b.textContent.includes("Exportar Excel"));
+    if (!btnExcel || !btnExcel.parentElement) return;
+
+    const btnFechar = document.createElement("button");
+    btnFechar.type = "button";
+    btnFechar.id = "btnFecharDiaPlanilha";
+    btnFechar.className = "btn btn-green btn-sm";
+    btnFechar.innerHTML = "📊 Fechar Dia (Planilha)";
+    btnFechar.onclick = window.fecharDiaGerarPlanilha;
+    btnExcel.insertAdjacentElement("afterend", btnFechar);
+  }, 1000);
+})();
