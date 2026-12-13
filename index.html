@@ -33,12 +33,12 @@
         <div class="station-pill">SRJ15</div>
         <div>
           <div class="topbar-title">MONITORAMENTO LAST MILE <span class="role-badge" id="userRoleBadge">GESTAO</span></div>
-          <div class="topbar-sub" id="syncStatusBar">Aguardando sincronizacao...</div>
+          <div class="topbar-sub" id="syncStatusBar" style="display: none !important;">Aguardando sincronizacao...</div>
         </div>
       </div>
       <div class="topbar-actions">
         <button id="btnColarRotas" class="btn btn-yellow admin-only">Colar Rotas ML</button>
-        <button id="btnSyncAgora" class="btn btn-green admin-only">Sync Base Teste</button>
+        <button id="btnSyncAgora" style="display: none !important;" class="btn btn-green admin-only">Sync Base Teste</button>
         <button id="btnExportarExcel" class="btn btn-dark">Exportar Excel</button>
         <div class="clock-box">
           <div id="relogioHora">--:--:--</div>
@@ -150,3 +150,4 @@
   <script src="app.js"></script>
 </body>
 </html>
+
