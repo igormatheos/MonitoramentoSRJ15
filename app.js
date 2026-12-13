@@ -2145,3 +2145,66 @@ function renderizarGridRotas(rotas, pacotes) {
     btnExcel.insertAdjacentElement("afterend", btnFechar);
   }, 1000);
 })();
+// === ADICIONAR MOTIVO "NAO VISITADO" + MOTIVOS DINAMICOS NO MODAL MANUAL ===
+(function() {
+  const originalAbrir = window.abrirModalIncluirPacote;
+  if (typeof originalAbrir !== "function") return;
+
+  window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
+    originalAbrir(rotaPreSelecionada);
+
+    const sel = document.getElementById("incMotivoSelect");
+    if (!sel) return;
+
+    const padroes = [
+      "Não visitado",
+      "Comprador ausente",
+      "Recusado pelo comprador",
+      "Comércio fechado",
+      "Faltam dados do endereço",
+      "Endereço incorreto",
+      "Área inacessível",
+      "Pacote de outra área",
+      "Palavra-chave incorreta",
+      "Faltante",
+      "Pacote avariado",
+      "O comprador mudou de endereço",
+      "Fraude"
+    ];
+
+    const dinamicos = (state.pacotes || [])
+      .map(p => String(p.motivo || "").trim())
+      .filter(Boolean);
+
+    const todos = Array.from(new Set([...padroes, ...dinamicos]));
+
+    sel.innerHTML =
+      todos.map(m => '<option value="' + m.replace(/"/g, "&quot;") + '">' + m + '</option>').join("") +
+      '<option id="optMotivoCustom" value="__OUTRO__">Outro motivo (digitar)...</option>';
+
+    let customInp = document.getElementById("incMotivoCustom");
+    if (!customInp) {
+      customInp = document.createElement("input");
+      customInp.id = "incMotivoCustom";
+      customInp.type = "text";
+      customInp.placeholder = "Digite o motivo do insucesso...";
+      customInp.className = "hidden";
+      customInp.style.cssText = "width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;margin-top:6px;";
+      sel.insertAdjacentElement("afterend", customInp);
+
+      sel.addEventListener("change", () => {
+        const isOutro = sel.selectedOptions[0]?.id === "optMotivoCustom";
+        customInp.classList.toggle("hidden", !isOutro);
+        if (isOutro) customInp.focus();
+      });
+
+      customInp.addEventListener("input", () => {
+        const opt = document.getElementById("optMotivoCustom");
+        if (opt) opt.value = customInp.value.trim() || "__OUTRO__";
+      });
+    } else {
+      customInp.value = "";
+      customInp.classList.add("hidden");
+    }
+  };
+})();
