@@ -82,6 +82,26 @@ async function carregarSessaoUsuario(user) {
     document.getElementById("grupoFiltroTransp").classList.add("hidden");
     const statusBar = document.getElementById("syncStatusBar");
     if (statusBar) statusBar.innerText = "Acesso isolado: " + transpNome;
+
+    const cardRanking = document.getElementById("tabelaTransportadoras")?.closest(".card")
+      || document.getElementById("tabelaTransportadoras")?.parentElement;
+    if (cardRanking) cardRanking.classList.add("hidden");
+
+    const painelHist = document.getElementById("tabelaHistorico")?.closest(".tab-panel");
+    if (painelHist) {
+      painelHist.classList.add("hidden");
+      const btnTabHist = document.querySelector('.nav-tab[data-tab="' + painelHist.id + '"]');
+      if (btnTabHist) btnTabHist.classList.add("hidden");
+    }
+
+    const cardDs = document.getElementById("kpiDsReal")?.closest(".kpi-card");
+    if (cardDs) {
+      cardDs.querySelectorAll("span, div, h4, p").forEach(el => {
+        if (el.children.length === 0 && el.textContent.trim().startsWith("DS REAL")) {
+          el.textContent = "DS REAL - " + transpNome.toUpperCase();
+        }
+      });
+    }
   }
 
   await carregarTodosDados();
@@ -591,7 +611,9 @@ function calcularMetricasConsolidadas(rotas, pacotes) {
 function renderizarTudo() {
   const { rotasFiltradas, pacotesFiltrados } = obterDadosFiltrados();
   renderizarKPIs(rotasFiltradas, pacotesFiltrados);
-  renderizarTabelaTransportadoras(rotasFiltradas, pacotesFiltrados);
+  if (isUsuarioAdmin()) {
+    renderizarTabelaTransportadoras(rotasFiltradas, pacotesFiltrados);
+  }
   renderizarGridRotas(rotasFiltradas, pacotesFiltrados);
   renderizarTabelaPacotes(pacotesFiltrados);
   if (isUsuarioAdmin()) {
@@ -722,8 +744,8 @@ window.ordenarTranspPor = (campo) => {
 };
 
 function renderizarTabelaTransportadoras(rotas, pacotes) {
+  if (!isUsuarioAdmin()) return;
   garantirControleOrdenacaoTransp();
-  const isAdmin = isUsuarioAdmin();
   const tabela = document.getElementById("tabelaTransportadoras");
   const ths = tabela.querySelectorAll("thead th");
   const cols = [
@@ -734,9 +756,9 @@ function renderizarTabelaTransportadoras(rotas, pacotes) {
   ];
   cols.forEach(([label, campo], i) => {
     if (!ths[i]) return;
-    const seta = (isAdmin && sortTransp.campo === campo) ? (sortTransp.direcao === "asc" ? " ▲" : " ▼") : "";
-    ths[i].style.cursor = isAdmin ? "pointer" : "default";
-    ths[i].onclick = isAdmin ? (() => ordenarTranspPor(campo)) : null;
+    const seta = sortTransp.campo === campo ? (sortTransp.direcao === "asc" ? " ▲" : " ▼") : "";
+    ths[i].style.cursor = "pointer";
+    ths[i].onclick = () => ordenarTranspPor(campo);
     ths[i].innerText = label + seta;
   });
 
@@ -781,16 +803,13 @@ function renderizarTabelaTransportadoras(rotas, pacotes) {
       ? '<strong style="color:' + corDs + ';font-size:14px;">' + l.ds.toFixed(1) + '%</strong>' +
         '<div class="ds-bar-wrap"><div class="ds-bar-fill" style="width:' + Math.min(100, l.ds) + '%;background:' + corDs + ';"></div></div>'
       : '-';
-    const btnAcao = isAdmin
-      ? '<button class="btn btn-primary btn-sm" onclick="focarTransportadora(\'' + l.nome + '\')">Focar</button>'
-      : '-';
     return '<tr><td><strong>' + l.nome + '</strong></td>' +
       '<td>' + l.qtdRotas + '</td><td><strong>' + l.totalPac + '</strong></td>' +
       '<td class="text-green"><strong>' + l.ent + '</strong></td><td>' + badgePend + '</td>' +
       '<td>' + badgeFal + '</td><td>' + l.percFalha.toFixed(1) + '%</td>' +
       '<td>' + badgeRev + '</td><td>' + badgeNaoRev + '</td>' +
       '<td>' + l.percRev.toFixed(1) + '%</td><td>' + celDs + '</td>' +
-      '<td>' + btnAcao + '</td></tr>';
+      '<td><button class="btn btn-primary btn-sm" onclick="focarTransportadora(\'' + l.nome + '\')">Focar</button></td></tr>';
   }).join("") || '<tr><td colspan="12" class="text-muted">Nenhum dado.</td></tr>';
 }
 
