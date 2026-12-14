@@ -16,6 +16,15 @@ let sortTransp = { campo: "ds", direcao: "asc" };
 
 window.name = "SRJ15_PAINEL";
 
+function isUsuarioAdmin() {
+  return currentProfile?.role === "admin_srj15";
+}
+
+function obterTransportadoraUsuario() {
+  if (!currentProfile || isUsuarioAdmin()) return "";
+  return normalizarTransportadora(currentProfile.transportadora_nome || "");
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
   iniciarRelogio();
   configurarEventosUI();
@@ -60,15 +69,21 @@ async function carregarSessaoUsuario(user) {
   currentProfile = perfil;
   document.getElementById("loginScreen").classList.add("hidden");
   document.getElementById("appContainer").classList.remove("hidden");
-  const isAdmin = perfil.role === "admin_srj15";
+
+  const isAdmin = isUsuarioAdmin();
+  const transpNome = obterTransportadoraUsuario();
+
   document.getElementById("userRoleBadge").innerText = isAdmin
     ? "GESTAO SRJ15 (" + perfil.nome_completo + ")"
-    : perfil.transportadora_nome.toUpperCase() + " (" + perfil.nome_completo + ")";
+    : transpNome.toUpperCase() + " (" + perfil.nome_completo + ")";
   document.querySelectorAll(".admin-only").forEach(el => el.classList.toggle("hidden", !isAdmin));
+
   if (!isAdmin) {
     document.getElementById("grupoFiltroTransp").classList.add("hidden");
-    document.getElementById("syncStatusBar").innerText = "Acesso isolado: " + perfil.transportadora_nome;
+    const statusBar = document.getElementById("syncStatusBar");
+    if (statusBar) statusBar.innerText = "Acesso isolado: " + transpNome;
   }
+
   await carregarTodosDados();
   if (isAdmin && syncIntervalId) clearInterval(syncIntervalId);
 }
@@ -98,7 +113,7 @@ function dividirLinhaCsv(linha) {
 }
 
 async function sincronizarBaseTesteCSV() {
-  if (currentProfile?.role !== "admin_srj15") return;
+  if (!isUsuarioAdmin()) return;
   const statusEl = document.getElementById("syncStatusBar");
   statusEl.innerText = "Sincronizando Base Teste...";
   try {
@@ -233,6 +248,7 @@ function extrairRotasDoTextoLogistics(texto, dataAlvo) {
 }
 
 document.getElementById("btnProcessarColagem").addEventListener("click", async () => {
+  if (!isUsuarioAdmin()) return;
   const texto = (document.getElementById("textoColadoLogistics").value || "").trim();
   if (!texto) return;
 
@@ -297,7 +313,7 @@ function extrairHorarioBloco(linhas, label) {
 }
 
 async function aplicarPacoteSyncLogistics(payload) {
-  if (currentProfile?.role !== "admin_srj15") return { ok: false, erro: "Apenas gestao" };
+  if (!isUsuarioAdmin()) return { ok: false, erro: "Apenas gestao" };
   const dataAlvo = document.getElementById("filtroData")?.value || obterDataHojeISO();
   let qtdRotas = 0;
   let qtdNovos = 0;
@@ -387,15 +403,43 @@ window.addEventListener("message", async (event) => {
 });
 
 async function carregarTodosDados() {
+  const isAdmin = isUsuarioAdmin();
+  const transpUser = obterTransportadoraUsuario();
+
+  const qRotas = isAdmin
+    ? supabaseClient.from("rotas").select("*").order("falhas", { ascending: false })
+    : supabaseClient.from("rotas").select("*").eq("transportadora", transpUser).order("falhas", { ascending: false });
+
+  const qPacotes = isAdmin
+    ? supabaseClient.from("pacotes").select("*").order("atualizado_em", { ascending: false })
+    : supabaseClient.from("pacotes").select("*").eq("transportadora", transpUser).order("atualizado_em", { ascending: false });
+
+  const qHist = isAdmin
+    ? supabaseClient.from("historico").select("*").order("data_hora", { ascending: false }).limit(1000)
+    : Promise.resolve({ data: [] });
+
+  const qTrat = isAdmin
+    ? supabaseClient.from("tratativas").select("*").order("data_hora_registro", { ascending: false })
+    : supabaseClient.from("tratativas").select("*").eq("transportadora", transpUser).order("data_hora_registro", { ascending: false });
+
+  const qCobr = isAdmin
+    ? supabaseClient.from("cobrancas").select("*").order("data_hora", { ascending: false }).limit(100)
+    : Promise.resolve({ data: [] });
+
+  const qTransp = isAdmin
+    ? supabaseClient.from("transportadoras").select("*").order("nome")
+    : supabaseClient.from("transportadoras").select("*").eq("nome", transpUser);
+
   const [resRotas, resPacotes, resHist, resTrat, resCobr, resTransp, resParam] = await Promise.all([
-    supabaseClient.from("rotas").select("*").order("falhas", { ascending: false }),
-    supabaseClient.from("pacotes").select("*").order("atualizado_em", { ascending: false }),
-    supabaseClient.from("historico").select("*").order("data_hora", { ascending: false }).limit(1000),
-    supabaseClient.from("tratativas").select("*").order("data_hora_registro", { ascending: false }),
-    supabaseClient.from("cobrancas").select("*").order("data_hora", { ascending: false }).limit(100),
-    supabaseClient.from("transportadoras").select("*").order("nome"),
+    qRotas,
+    qPacotes,
+    qHist,
+    qTrat,
+    qCobr,
+    qTransp,
     supabaseClient.from("parametros").select("*")
   ]);
+
   state.rotas = resRotas.data || [];
   state.pacotes = resPacotes.data || [];
   state.historico = resHist.data || [];
@@ -410,8 +454,27 @@ async function carregarTodosDados() {
 function popularSelectsTransportadoras() {
   const selFiltro = document.getElementById("filtroTransportadora");
   const selCad = document.getElementById("cadTransportadora");
+  const isAdmin = isUsuarioAdmin();
+  const transpUser = obterTransportadoraUsuario();
+
+  if (!isAdmin) {
+    selFiltro.innerHTML = '<option value="' + transpUser + '">' + transpUser + '</option>';
+    selFiltro.value = transpUser;
+    const justs = (state.parametros.JUSTIFICATIVAS_NAO_REVERTIDO ||
+      "Cliente nao localizado|Cliente recusou|Endereco incorreto|Area de risco|Prazo expirado|Outro motivo").split("|");
+    document.getElementById("tratJustificativa").innerHTML =
+      justs.map(j => '<option value="' + j.trim() + '">' + j.trim() + '</option>').join("");
+    return;
+  }
+
   const valorAtual = selFiltro.value;
+  const padraoTransp = [
+    "A L C Transportes", "Coopmetro", "Decargo", "Deluna",
+    "Eco Express", "Hawk Transportes", "M. J. Transportes",
+    "On Time Serviços", "Parceiro Spot Solucoes"
+  ];
   const setNomes = new Set([
+    ...padraoTransp,
     ...state.transportadoras.map(t => t.nome),
     ...state.rotas.map(r => r.transportadora),
     ...state.pacotes.map(p => p.transportadora)
@@ -460,9 +523,12 @@ function obterDadosFiltrados() {
     if (!isMotivoTransferido(p.motivo)) p.motivo = normalizarMotivo(p.motivo);
   });
 
+  const isAdmin = isUsuarioAdmin();
   const dataF = document.getElementById("filtroData").value;
   const cicloF = document.getElementById("filtroCiclo").value;
-  const transpF = document.getElementById("filtroTransportadora").value;
+  const transpF = isAdmin
+    ? document.getElementById("filtroTransportadora").value
+    : obterTransportadoraUsuario();
   const sitF = document.getElementById("filtroSituacao").value;
   const buscaF = document.getElementById("filtroBusca").value.trim().toLowerCase();
 
@@ -528,9 +594,11 @@ function renderizarTudo() {
   renderizarTabelaTransportadoras(rotasFiltradas, pacotesFiltrados);
   renderizarGridRotas(rotasFiltradas, pacotesFiltrados);
   renderizarTabelaPacotes(pacotesFiltrados);
-  renderizarCentralCobrancas(rotasFiltradas, pacotesFiltrados);
-  renderizarAprovacoesPendentes();
-  renderizarHistorico();
+  if (isUsuarioAdmin()) {
+    renderizarCentralCobrancas(rotasFiltradas, pacotesFiltrados);
+    renderizarAprovacoesPendentes();
+    renderizarHistorico();
+  }
   renderizarPainelAlertas();
 
   document.querySelectorAll("td").forEach(td => {
@@ -549,7 +617,8 @@ function renderizarKPIs(rotas, pacotes) {
   const emTratativa = pacotes.filter(p => p.situacao === "Em tratativa").length;
   const revAlinhada = pacotes.filter(p => p.situacao === "Reversão alinhada").length;
   const pendAprov = state.tratativas.filter(t => t.situacao_aprovacao === "Aguardando aprovação").length;
-  document.getElementById("badgePendentesAprov").innerText = pendAprov;
+  const badgeAprov = document.getElementById("badgePendentesAprov");
+  if (badgeAprov) badgeAprov.innerText = pendAprov;
 
   const elMeta = document.getElementById("kpiDsMeta");
   if (elMeta) elMeta.innerText = "Meta: 98,60%";
@@ -606,10 +675,18 @@ function renderizarKPIs(rotas, pacotes) {
 
 function garantirControleOrdenacaoTransp() {
   const tabela = document.getElementById("tabelaTransportadoras");
-  if (!tabela || document.getElementById("selectOrdemTransp")) return;
+  if (!tabela) return;
+  const existente = document.getElementById("barraOrdemTransp");
+  if (!isUsuarioAdmin()) {
+    if (existente) existente.remove();
+    return;
+  }
+  if (existente) return;
+
   const card = tabela.closest(".card") || tabela.parentElement;
   const titulo = card ? card.querySelector("h2, h3, .card-title") : null;
   const barra = document.createElement("div");
+  barra.id = "barraOrdemTransp";
   barra.style.cssText = "display:flex;gap:8px;align-items:center;margin:8px 0 12px;";
   barra.innerHTML =
     '<label style="font-size:12px;font-weight:600;color:#475569;">ORDENAR RANKING:</label>' +
@@ -633,6 +710,7 @@ function garantirControleOrdenacaoTransp() {
 }
 
 window.ordenarTranspPor = (campo) => {
+  if (!isUsuarioAdmin()) return;
   if (sortTransp.campo === campo) {
     sortTransp.direcao = sortTransp.direcao === "asc" ? "desc" : "asc";
   } else {
@@ -645,6 +723,7 @@ window.ordenarTranspPor = (campo) => {
 
 function renderizarTabelaTransportadoras(rotas, pacotes) {
   garantirControleOrdenacaoTransp();
+  const isAdmin = isUsuarioAdmin();
   const tabela = document.getElementById("tabelaTransportadoras");
   const ths = tabela.querySelectorAll("thead th");
   const cols = [
@@ -655,9 +734,9 @@ function renderizarTabelaTransportadoras(rotas, pacotes) {
   ];
   cols.forEach(([label, campo], i) => {
     if (!ths[i]) return;
-    const seta = sortTransp.campo === campo ? (sortTransp.direcao === "asc" ? " ▲" : " ▼") : "";
-    ths[i].style.cursor = "pointer";
-    ths[i].onclick = () => ordenarTranspPor(campo);
+    const seta = (isAdmin && sortTransp.campo === campo) ? (sortTransp.direcao === "asc" ? " ▲" : " ▼") : "";
+    ths[i].style.cursor = isAdmin ? "pointer" : "default";
+    ths[i].onclick = isAdmin ? (() => ordenarTranspPor(campo)) : null;
     ths[i].innerText = label + seta;
   });
 
@@ -702,13 +781,16 @@ function renderizarTabelaTransportadoras(rotas, pacotes) {
       ? '<strong style="color:' + corDs + ';font-size:14px;">' + l.ds.toFixed(1) + '%</strong>' +
         '<div class="ds-bar-wrap"><div class="ds-bar-fill" style="width:' + Math.min(100, l.ds) + '%;background:' + corDs + ';"></div></div>'
       : '-';
+    const btnAcao = isAdmin
+      ? '<button class="btn btn-primary btn-sm" onclick="focarTransportadora(\'' + l.nome + '\')">Focar</button>'
+      : '-';
     return '<tr><td><strong>' + l.nome + '</strong></td>' +
       '<td>' + l.qtdRotas + '</td><td><strong>' + l.totalPac + '</strong></td>' +
       '<td class="text-green"><strong>' + l.ent + '</strong></td><td>' + badgePend + '</td>' +
       '<td>' + badgeFal + '</td><td>' + l.percFalha.toFixed(1) + '%</td>' +
       '<td>' + badgeRev + '</td><td>' + badgeNaoRev + '</td>' +
       '<td>' + l.percRev.toFixed(1) + '%</td><td>' + celDs + '</td>' +
-      '<td><button class="btn btn-primary btn-sm" onclick="focarTransportadora(\'' + l.nome + '\')">Focar</button></td></tr>';
+      '<td>' + btnAcao + '</td></tr>';
   }).join("") || '<tr><td colspan="12" class="text-muted">Nenhum dado.</td></tr>';
 }
 
@@ -739,6 +821,7 @@ function contarPacotesDaRota(r, pacsDia, rotasSet) {
 }
 
 function obterDivergenciasRotas(rotas) {
+  if (!isUsuarioAdmin()) return [];
   const dt = document.getElementById("filtroData")?.value || obterDataHojeISO();
   const pacsDia = state.pacotes.filter(p => p.data_ocorrencia === dt);
   const rotasSet = new Set((rotas || []).map(r => r.rota));
@@ -769,7 +852,7 @@ function obterDivergenciasRotas(rotas) {
 function renderizarBannerDivergencias(containerPai, divergencias) {
   if (!containerPai) return;
   let box = containerPai.querySelector(".alerta-divergencia-ids");
-  if (!divergencias || divergencias.length === 0) {
+  if (!isUsuarioAdmin() || !divergencias || divergencias.length === 0) {
     if (box) box.remove();
     return;
   }
@@ -780,14 +863,13 @@ function renderizarBannerDivergencias(containerPai, divergencias) {
     containerPai.insertBefore(box, containerPai.firstChild);
   }
   const totalFaltantes = divergencias.reduce((acc, d) => acc + d.faltantes, 0);
-  const isAdmin = currentProfile?.role === "admin_srj15";
 
   const itensHtml = divergencias.map(d =>
     '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px dashed #fcd34d;">' +
       '<div><strong>' + d.rota + '</strong> • ' + d.transportadora +
       ' • Motorista: <strong>' + d.motorista + '</strong> (' + d.placa + ')' +
       ' — <span style="color:#b45309;font-weight:700;">' + d.falhasRota + ' falhas na rota vs. ' + d.lidosPainel + ' IDs lidos (faltam ' + d.faltantes + ')</span></div>' +
-      (isAdmin ? '<button type="button" class="btn btn-yellow btn-sm" onclick="abrirModalIncluirPacote(\'' + d.rota + '\')">+ Incluir ID faltante</button>' : '') +
+      '<button type="button" class="btn btn-yellow btn-sm" onclick="abrirModalIncluirPacote(\'' + d.rota + '\')">+ Incluir ID faltante</button>' +
     '</div>'
   ).join("");
 
@@ -797,6 +879,7 @@ function renderizarBannerDivergencias(containerPai, divergencias) {
 }
 
 function renderizarGridRotas(rotas, pacotes) {
+  const isAdmin = isUsuarioAdmin();
   const tabela = document.getElementById("tabelaRotas");
   const tbody = tabela.querySelector("tbody");
   const trHead = tabela.querySelector("thead tr");
@@ -847,7 +930,7 @@ function renderizarGridRotas(rotas, pacotes) {
     const falhasExibidas = Math.max(falhasRotaAbertas, ativosExibidos);
     const faltantes = falhasRotaAbertas - ativosDiaRota;
 
-    const badgeDiv = faltantes > 0
+    const badgeDiv = (isAdmin && faltantes > 0)
       ? ' <span style="display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;" title="Faltam ' + faltantes + ' ID(s) nesta rota">-' + faltantes + ' ID</span>'
       : '';
 
@@ -871,7 +954,7 @@ function renderizarGridRotas(rotas, pacotes) {
       ? '<br><span class="status-pill st-aguardando" style="font-size:10px;">AMBULANCIA</span>' : '';
 
     const pacsCobraveis = pacs.filter(p => !["Revertido", "Não Revertido"].includes(p.situacao));
-    const cob = pacsCobraveis.length > 0
+    const cob = (isAdmin && pacsCobraveis.length > 0)
       ? '<button class="btn btn-yellow btn-sm" onclick="abrirModalCobrancaRota(\'' +
         pacsCobraveis[0].rota + '\', \'' + r.transportadora + '\')">Cobrar</button>' : "-";
 
@@ -901,7 +984,7 @@ function renderizarGridRotas(rotas, pacotes) {
 
 function renderizarTabelaPacotes(pacotes) {
   const tabela = document.getElementById("tabelaPacotes");
-  if (tabela && tabela.parentElement && currentProfile?.role === "admin_srj15") {
+  if (tabela && tabela.parentElement && isUsuarioAdmin()) {
     let barra = tabela.parentElement.querySelector(".barra-incluir-pacote");
     if (!barra) {
       barra = document.createElement("div");
@@ -962,6 +1045,7 @@ function montarMensagemWhatsapp(g, tituloExtra) {
 }
 
 window.copiarLembreteAguardando = async (rota, transportadora) => {
+  if (!isUsuarioAdmin()) return;
   const pacs = state.pacotes.filter(p =>
     p.rota === rota && p.transportadora === transportadora &&
     p.situacao !== "Nova falha" && !["Revertido", "Não Revertido"].includes(p.situacao)
@@ -982,7 +1066,9 @@ window.copiarLembreteAguardando = async (rota, transportadora) => {
 };
 
 function renderizarCentralCobrancas(rotas, pacotes) {
+  if (!isUsuarioAdmin()) return;
   const container = document.getElementById("listaCobrancasAgrupadas");
+  if (!container) return;
   container.style.display = "block";
 
   const divergencias = obterDivergenciasRotas(rotas);
@@ -1053,11 +1139,13 @@ function renderizarCentralCobrancas(rotas, pacotes) {
 }
 
 window.verTextoCobranca = (id) => {
+  if (!isUsuarioAdmin()) return;
   const c = state.cobrancas.find(x => x.id === id);
   if (c) alert(c.conteudo_mensagem);
 };
 
 window.abrirModalCobrancaRota = (rota, transportadora, modo) => {
+  if (!isUsuarioAdmin()) return;
   const pacsNovos = state.pacotes.filter(p =>
     p.rota === rota && p.transportadora === transportadora && p.situacao === "Nova falha"
   );
@@ -1087,7 +1175,7 @@ document.getElementById("btnCopiarWppConfirmar").addEventListener("click", async
   const texto = document.getElementById("wppTextoGerado").value;
   if (navigator.clipboard) await navigator.clipboard.writeText(texto).catch(() => {});
 
-  if (!cobrancaAtualModal) {
+  if (!cobrancaAtualModal || !isUsuarioAdmin()) {
     fecharModal("modalWhatsapp");
     alert("Report Hora x Hora copiado!");
     return;
@@ -1125,6 +1213,8 @@ document.getElementById("btnCopiarWppConfirmar").addEventListener("click", async
 window.abrirModalTratativa = (idPacote) => {
   const p = state.pacotes.find(item => item.id_pacote === idPacote);
   if (!p) return;
+  if (!isUsuarioAdmin() && p.transportadora !== obterTransportadoraUsuario()) return;
+
   document.getElementById("tratPacoteId").value = p.id_pacote;
   document.getElementById("tratRota").value = p.rota;
   document.getElementById("tratTransp").value = p.transportadora;
@@ -1185,7 +1275,7 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
     return;
   }
   const isNaoRev = sitSolicitada === "Não Revertido";
-  const isAdmin = currentProfile.role === "admin_srj15";
+  const isAdmin = isUsuarioAdmin();
 
   const { error: errTrat } = await supabaseClient.from("tratativas").insert({
     id_pacote: idPacote,
@@ -1225,11 +1315,15 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
   });
   fecharModal("modalTratativa");
   await carregarTodosDados();
-  alert("Tratativa registrada!");
+  alert(isNaoRev && !isAdmin
+    ? "Solicitacao de Nao Revertido enviada para aprovacao da Gestao SRJ15!"
+    : "Tratativa registrada!");
 });
 
 function renderizarAprovacoesPendentes() {
+  if (!isUsuarioAdmin()) return;
   const container = document.getElementById("listaAprovacoesPendentes");
+  if (!container) return;
   const pendentes = state.tratativas.filter(t => t.situacao_aprovacao === "Aguardando aprovação");
   container.innerHTML = pendentes.map(t =>
     '<div class="aprov-card"><div style="flex:1;">' +
@@ -1247,6 +1341,7 @@ function renderizarAprovacoesPendentes() {
 }
 
 window.decidirNaoRevertido = async (tratId, idPacote, rota, transp, aprovado) => {
+  if (!isUsuarioAdmin()) return;
   const obsGestao = prompt(aprovado ? "Observacao da gestao (opcional):" : "Motivo da rejeicao (obrigatorio):");
   if (!aprovado && (!obsGestao || obsGestao.trim().length < 5)) {
     alert("Informe o motivo da rejeicao.");
@@ -1285,6 +1380,7 @@ function extrairDataLocalISO(dataHoraStr) {
 }
 
 function renderizarHistorico() {
+  if (!isUsuarioAdmin()) return;
   const tbody = document.querySelector("#tabelaHistorico tbody");
   if (!tbody) return;
   const dataF = document.getElementById("filtroData")?.value || "";
@@ -1321,6 +1417,7 @@ document.getElementById("cadRole").addEventListener("change", (e) => {
 
 document.getElementById("formNovoUsuario").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (!isUsuarioAdmin()) return;
   const nome = document.getElementById("cadNome").value.trim();
   const email = document.getElementById("cadEmail").value.trim();
   const password = document.getElementById("cadSenha").value;
@@ -1354,18 +1451,44 @@ document.getElementById("formNovoUsuario").addEventListener("submit", async (e) 
 });
 
 document.getElementById("btnExportarExcel").addEventListener("click", () => {
+  const isAdmin = isUsuarioAdmin();
+  const transpUser = obterTransportadoraUsuario();
+  const dataF = document.getElementById("filtroData")?.value || "";
+
+  const pacsExport = isAdmin
+    ? state.pacotes
+    : state.pacotes.filter(p => p.transportadora === transpUser && (!dataF || p.data_ocorrencia === dataF));
+  const rotasExport = isAdmin
+    ? state.rotas
+    : state.rotas.filter(r => r.transportadora === transpUser && (!dataF || r.data_leitura === dataF));
+
   const wb = XLSX.utils.book_new();
-  const abaPac = state.pacotes.map(p => ({
+  const abaPac = pacsExport.map(p => ({
     Data: p.data_ocorrencia, Rota: p.rota, ID_Pacote: p.id_pacote,
     Motivo: p.motivo, Motorista: p.motorista, Placa: p.placa,
     Transportadora: p.transportadora, Situacao: p.situacao
   }));
+  const abaRotas = isAdmin ? rotasExport : rotasExport.map(r => ({
+    Data: r.data_leitura, Rota: r.rota, Ciclo: r.ciclo, Transportadora: r.transportadora,
+    Motorista: r.motorista, Placa: r.placa, Total_Pacotes: r.total_pacotes,
+    Entregues: r.entregues, Pendentes: r.pendentes, Falhas: r.falhas,
+    DS_Rota: r.ds_rota, Situacao: r.situacao_operacional
+  }));
+
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(abaPac), "PACOTES");
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(state.rotas), "ROTAS");
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(state.historico), "HISTORICO");
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(state.tratativas), "TRATATIVAS");
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(state.cobrancas), "COBRANCAS");
-  XLSX.writeFile(wb, "Monitoramento_SRJ15_" + obterDataHojeISO() + ".xlsx");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(abaRotas), "ROTAS");
+
+  if (isAdmin) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(state.historico), "HISTORICO");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(state.tratativas), "TRATATIVAS");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(state.cobrancas), "COBRANCAS");
+  } else {
+    const tratExport = state.tratativas.filter(t => t.transportadora === transpUser);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(tratExport), "TRATATIVAS");
+  }
+
+  const sufixo = isAdmin ? "SRJ15" : transpUser.replace(/\s+/g, "_");
+  XLSX.writeFile(wb, "Monitoramento_" + sufixo + "_" + (dataF || obterDataHojeISO()) + ".xlsx");
 });
 
 function montarSecaoMotivosReport(pacs) {
@@ -1404,7 +1527,9 @@ function montarSecaoMotivosReport(pacs) {
 function gerarTextoReportHoraHora() {
   const { rotasFiltradas: rotas, pacotesFiltrados: pacs } = obterDadosFiltrados();
   const m = calcularMetricasConsolidadas(rotas, pacs);
-  const transp = document.getElementById("filtroTransportadora").value;
+  const transp = isUsuarioAdmin()
+    ? document.getElementById("filtroTransportadora").value
+    : obterTransportadoraUsuario();
   const ciclo = document.getElementById("filtroCiclo").value;
   const escopo = [transp || "GERAL (todas)", ciclo].filter(Boolean).join(" - ");
   const amb = rotas.filter(r => r.is_ambulancia).length;
@@ -1487,7 +1612,7 @@ function configurarEventosUI() {
   const btnLimpar = document.getElementById("btnLimparFiltros");
   btnLimpar.addEventListener("click", () => {
     document.getElementById("filtroCiclo").value = "";
-    document.getElementById("filtroTransportadora").value = "";
+    if (isUsuarioAdmin()) document.getElementById("filtroTransportadora").value = "";
     document.getElementById("filtroSituacao").value = "";
     document.getElementById("filtroBusca").value = "";
     renderizarTudo();
@@ -1503,7 +1628,7 @@ function configurarEventosUI() {
     btnLimpar.insertAdjacentElement("afterend", btnDia);
 
     btnDia.addEventListener("click", async () => {
-      if (currentProfile?.role !== "admin_srj15") return;
+      if (!isUsuarioAdmin()) return;
       const dataAlvo = document.getElementById("filtroData")?.value || obterDataHojeISO();
       const partes = dataAlvo.split("-");
       const dataBR = partes.length === 3 ? (partes[2] + "/" + partes[1] + "/" + partes[0]) : dataAlvo;
@@ -1549,13 +1674,14 @@ function configurarEventosUI() {
   }
 
   document.getElementById("btnColarRotas").addEventListener("click", () => {
+    if (!isUsuarioAdmin()) return;
     document.getElementById("modalColarRotas").classList.remove("hidden");
   });
   document.getElementById("btnSyncAgora")?.addEventListener("click", sincronizarBaseTesteCSV);
 }
 
 window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
-  if (currentProfile?.role !== "admin_srj15") return;
+  if (!isUsuarioAdmin()) return;
   let modal = document.getElementById("modalIncluirPacote");
   if (!modal) {
     const styleTag = document.createElement("style");
@@ -1720,7 +1846,7 @@ window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
 };
 
 window.fecharDiaGerarPlanilha = async () => {
-  if (currentProfile?.role !== "admin_srj15") return;
+  if (!isUsuarioAdmin()) return;
   const escCsv = (valor) => '"' + String(valor ?? "").replace(/\r?\n/g, " ").replace(/"/g, '""') + '"';
 
   const dt = document.getElementById("filtroData")?.value || obterDataHojeISO();
@@ -1920,6 +2046,7 @@ function atualizarCardKpiMedia(analise) {
 }
 
 window.copiarAlertaOperacionalWpp = async (tipo, rota) => {
+  if (!isUsuarioAdmin()) return;
   const dt = document.getElementById("filtroData")?.value || obterDataHojeISO();
   const { rotasFiltradas } = obterDadosFiltrados();
   const analise = analisarRotasOperacao(rotasFiltradas, dt);
@@ -1996,6 +2123,7 @@ function garantirAbaAlertas() {
 }
 
 function renderizarPainelAlertas() {
+  const isAdmin = isUsuarioAdmin();
   const painel = garantirAbaAlertas();
   const dt = document.getElementById("filtroData")?.value || obterDataHojeISO();
   const { rotasFiltradas } = obterDadosFiltrados();
@@ -2011,6 +2139,9 @@ function renderizarPainelAlertas() {
   }
   if (!painel) return;
 
+  const colsSpan = isAdmin ? "8" : "7";
+  const thAcao = isAdmin ? "<th>Acao</th>" : "";
+
   const linhasInativas = analise.inativas.map(r => {
     const tags = [];
     if (r.alertaStem) {
@@ -2019,6 +2150,9 @@ function renderizarPainelAlertas() {
     if (r.alertaParada) {
       tags.push('<span style="display:inline-block;background:#fee2e2;color:#991b1b;border:1px solid #f87171;padding:2px 8px;border-radius:999px;font-weight:700;font-size:11px;margin:2px 0;">Sem evolucao: ' + formatarTempoMin(r.minsParado) + '</span>');
     }
+    const tdAcao = isAdmin
+      ? '<td><button type="button" class="btn btn-yellow btn-sm" onclick="copiarAlertaOperacionalWpp(\'inativa\', \'' + r.rota + '\')">Cobrar WhatsApp</button></td>'
+      : '';
     return '<tr>' +
       '<td><strong>' + r.rota + '</strong></td>' +
       '<td>' + r.transportadora + '</td>' +
@@ -2027,12 +2161,15 @@ function renderizarPainelAlertas() {
       '<td class="text-green"><strong>' + (r.entregues || 0) + '</strong></td>' +
       '<td><strong>' + (r.pendentes || 0) + '</strong></td>' +
       '<td class="text-red">' + (r.falhas || 0) + '</td>' +
-      '<td><button type="button" class="btn btn-yellow btn-sm" onclick="copiarAlertaOperacionalWpp(\'inativa\', \'' + r.rota + '\')">Cobrar WhatsApp</button></td>' +
+      tdAcao +
     '</tr>';
-  }).join("") || '<tr><td colspan="8" class="text-muted">Nenhuma rota inativa (30+ min sem atualizacao ou Stem Out &gt; 90 min) no momento.</td></tr>';
+  }).join("") || '<tr><td colspan="' + colsSpan + '" class="text-muted">Nenhuma rota inativa (30+ min sem atualizacao ou Stem Out &gt; 90 min) no momento.</td></tr>';
 
   const linhasBaixaPerf = analise.baixaPerf.map(r => {
     const pacHFmt = r.pacH !== null ? r.pacH.toFixed(1).replace(".", ",") + " pac/h" : "0,0 pac/h";
+    const tdAcao = isAdmin
+      ? '<td><button type="button" class="btn btn-yellow btn-sm" onclick="copiarAlertaOperacionalWpp(\'perf\', \'' + r.rota + '\')">Alertar WhatsApp</button></td>'
+      : '';
     return '<tr>' +
       '<td><strong>' + r.rota + '</strong></td>' +
       '<td>' + r.transportadora + '</td>' +
@@ -2041,9 +2178,9 @@ function renderizarPainelAlertas() {
       '<td>' + formatarTempoMin(r.minZona) + '</td>' +
       '<td class="text-green"><strong>' + (r.entregues || 0) + '</strong></td>' +
       '<td><strong>' + (r.pendentes || 0) + '</strong></td>' +
-      '<td><button type="button" class="btn btn-yellow btn-sm" onclick="copiarAlertaOperacionalWpp(\'perf\', \'' + r.rota + '\')">Alertar WhatsApp</button></td>' +
+      tdAcao +
     '</tr>';
-  }).join("") || '<tr><td colspan="8" class="text-muted">Todas as rotas ativas estao performando dentro ou acima da meta de 5,0 pac/h.</td></tr>';
+  }).join("") || '<tr><td colspan="' + colsSpan + '" class="text-muted">Todas as rotas ativas estao performando dentro ou acima da meta de 5,0 pac/h.</td></tr>';
 
   painel.innerHTML =
     '<div class="card" style="margin-bottom:18px;border-left:5px solid #dc2626;">' +
@@ -2052,7 +2189,7 @@ function renderizarPainelAlertas() {
         '<span class="status-pill st-nova">' + analise.inativas.length + ' rota(s)</span>' +
       '</div>' +
       '<table class="data-table"><thead><tr>' +
-        '<th>Rota</th><th>Transportadora</th><th>Motorista / Placa</th><th>Motivo / Tempo</th><th>Entregues</th><th>Pendentes</th><th>Falhas</th><th>Acao</th>' +
+        '<th>Rota</th><th>Transportadora</th><th>Motorista / Placa</th><th>Motivo / Tempo</th><th>Entregues</th><th>Pendentes</th><th>Falhas</th>' + thAcao +
       '</tr></thead><tbody>' + linhasInativas + '</tbody></table>' +
     '</div>' +
     '<div class="card" style="border-left:5px solid #f59e0b;">' +
@@ -2061,7 +2198,7 @@ function renderizarPainelAlertas() {
         '<span class="status-pill st-aguardando">' + analise.baixaPerf.length + ' rota(s)</span>' +
       '</div>' +
       '<table class="data-table"><thead><tr>' +
-        '<th>Rota</th><th>Transportadora</th><th>Motorista / Placa</th><th>Ritmo Atual</th><th>Tempo Zona (OZH)</th><th>Entregues</th><th>Pendentes</th><th>Acao</th>' +
+        '<th>Rota</th><th>Transportadora</th><th>Motorista / Placa</th><th>Ritmo Atual</th><th>Tempo Zona (OZH)</th><th>Entregues</th><th>Pendentes</th>' + thAcao +
       '</tr></thead><tbody>' + linhasBaixaPerf + '</tbody></table>' +
     '</div>';
 }
@@ -2074,6 +2211,7 @@ setInterval(() => {
 window.toggleDetalhesRota = (id) => document.getElementById(id)?.classList.toggle("hidden");
 window.fecharModal = (id) => document.getElementById(id)?.classList.add("hidden");
 window.focarTransportadora = (nome) => {
+  if (!isUsuarioAdmin()) return;
   document.getElementById("filtroTransportadora").value = nome;
   renderizarTudo();
 };
