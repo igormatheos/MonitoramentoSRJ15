@@ -390,7 +390,7 @@ async function carregarTodosDados() {
   const [resRotas, resPacotes, resHist, resTrat, resCobr, resTransp, resParam] = await Promise.all([
     supabaseClient.from("rotas").select("*").order("falhas", { ascending: false }),
     supabaseClient.from("pacotes").select("*").order("atualizado_em", { ascending: false }),
-    supabaseClient.from("historico").select("*").order("data_hora", { ascending: false }).limit(300),
+    supabaseClient.from("historico").select("*").order("data_hora", { ascending: false }).limit(1000),
     supabaseClient.from("tratativas").select("*").order("data_hora_registro", { ascending: false }),
     supabaseClient.from("cobrancas").select("*").order("data_hora", { ascending: false }).limit(100),
     supabaseClient.from("transportadoras").select("*").order("nome"),
@@ -1277,16 +1277,42 @@ window.decidirNaoRevertido = async (tratId, idPacote, rota, transp, aprovado) =>
   await carregarTodosDados();
 };
 
+function extrairDataLocalISO(dataHoraStr) {
+  if (!dataHoraStr) return "";
+  const d = new Date(dataHoraStr);
+  if (isNaN(d.getTime())) return String(dataHoraStr).slice(0, 10);
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+
 function renderizarHistorico() {
   const tbody = document.querySelector("#tabelaHistorico tbody");
-  tbody.innerHTML = state.historico.map(h =>
+  if (!tbody) return;
+  const dataF = document.getElementById("filtroData")?.value || "";
+  const cicloF = document.getElementById("filtroCiclo")?.value || "";
+  const transpF = document.getElementById("filtroTransportadora")?.value || "";
+  const buscaF = (document.getElementById("filtroBusca")?.value || "").trim().toLowerCase();
+
+  const lista = state.historico.filter(h => {
+    const dataH = extrairDataLocalISO(h.data_hora);
+    if (dataF && dataH !== dataF) return false;
+    if (cicloF && !String(h.rota || "").includes(cicloF)) return false;
+    if (transpF && h.transportadora !== transpF) return false;
+    if (buscaF) {
+      const txt = [h.id_pacote, h.rota, h.transportadora, h.evento, h.funcionario_responsavel, h.justificativa, h.observacoes]
+        .filter(Boolean).join(" ").toLowerCase();
+      if (!txt.includes(buscaF)) return false;
+    }
+    return true;
+  });
+
+  tbody.innerHTML = lista.map(h =>
     '<tr><td>' + new Date(h.data_hora).toLocaleString("pt-BR") + '</td>' +
     '<td><code>' + h.id_pacote + '</code></td><td>' + h.rota + '</td>' +
     '<td>' + h.transportadora + '</td><td><strong>' + h.evento + '</strong></td>' +
     '<td>' + (h.situacao_anterior || "-") + ' -> ' + (h.situacao_nova || "-") + '</td>' +
     '<td>' + h.funcionario_responsavel + '</td>' +
     '<td>' + (h.justificativa ? '[' + h.justificativa + '] ' : "") + (h.observacoes || "") + '</td></tr>'
-  ).join("");
+  ).join("") || '<tr><td colspan="8" class="text-muted">Nenhum registro de auditoria para os filtros selecionados.</td></tr>';
 }
 
 document.getElementById("cadRole").addEventListener("change", (e) => {
