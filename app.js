@@ -6,6 +6,15 @@ const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_
 const META_PAC_HORA = 5.0;
 const MINUTOS_INATIVIDADE = 30;
 const MAX_STEM_OUT_MIN = 90;
+const STATUS_PACOTES_LISTA = [
+  "Nova falha",
+  "Aguardando retorno",
+  "Em tratativa",
+  "Pendente",
+  "Reversão alinhada",
+  "Revertido",
+  "Não Revertido"
+];
 
 let currentUser = null;
 let currentProfile = null;
@@ -13,6 +22,8 @@ let state = { rotas: [], pacotes: [], historico: [], tratativas: [], cobrancas: 
 let syncIntervalId = null;
 let cobrancaAtualModal = null;
 let sortTransp = { campo: "ds", direcao: "asc" };
+let filtroSituacoesMulti = new Set();
+let pacotesSelecionadosMassa = new Set();
 
 window.name = "SRJ15_PAINEL";
 
@@ -515,6 +526,85 @@ function popularSelectsTransportadoras() {
     justs.map(j => '<option value="' + j.trim() + '">' + j.trim() + '</option>').join("");
 }
 
+function inicializarMultiFiltroSituacao() {
+  const selOrig = document.getElementById("filtroSituacao");
+  if (!selOrig || document.getElementById("multiFiltroSituacaoWrap")) return;
+
+  selOrig.classList.add("hidden");
+
+  const wrap = document.createElement("div");
+  wrap.id = "multiFiltroSituacaoWrap";
+  wrap.style.cssText = "position:relative;width:100%;";
+
+  const opcoesHtml = STATUS_PACOTES_LISTA.map(st =>
+    '<label style="display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer;font-size:13px;color:#1e293b;border-bottom:1px solid #f1f5f9;">' +
+      '<input type="checkbox" class="chk-filtro-sit-multi" value="' + st + '" style="width:15px;height:15px;cursor:pointer;">' +
+      '<span>' + st + '</span>' +
+    '</label>'
+  ).join("");
+
+  wrap.innerHTML =
+    '<button type="button" id="btnToggleFiltroSitMulti" style="width:100%;text-align:left;padding:8px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:13px;color:#1e293b;display:flex;justify-content:space-between;align-items:center;cursor:pointer;min-height:38px;">' +
+      '<span id="lblFiltroSitMulti" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Todas as situações</span>' +
+      '<span style="font-size:11px;color:#64748b;margin-left:6px;">▼</span>' +
+    '</button>' +
+    '<div id="dropFiltroSitMulti" class="hidden" style="position:absolute;top:calc(100% + 4px);left:0;min-width:230px;width:100%;background:#fff;border:1px solid #cbd5e1;border-radius:8px;box-shadow:0 10px 25px rgba(15,23,42,0.15);z-index:1200;overflow:hidden;">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;font-size:11px;font-weight:700;color:#475569;">' +
+        '<span>FILTRAR SITUAÇÕES</span>' +
+        '<button type="button" id="btnLimparSitMulti" style="background:none;border:none;color:#2563eb;font-weight:700;cursor:pointer;font-size:11px;padding:0;">Limpar</button>' +
+      '</div>' +
+      '<div style="max-height:240px;overflow-y:auto;">' + opcoesHtml + '</div>' +
+    '</div>';
+
+  selOrig.insertAdjacentElement("afterend", wrap);
+
+  const btnToggle = document.getElementById("btnToggleFiltroSitMulti");
+  const drop = document.getElementById("dropFiltroSitMulti");
+
+  btnToggle.addEventListener("click", (e) => {
+    e.stopPropagation();
+    drop.classList.toggle("hidden");
+  });
+
+  drop.addEventListener("click", (e) => e.stopPropagation());
+
+  document.addEventListener("click", () => {
+    drop.classList.add("hidden");
+  });
+
+  wrap.querySelectorAll(".chk-filtro-sit-multi").forEach(chk => {
+    chk.addEventListener("change", () => {
+      if (chk.checked) filtroSituacoesMulti.add(chk.value);
+      else filtroSituacoesMulti.delete(chk.value);
+      atualizarLabelFiltroSitMulti();
+      renderizarTudo();
+    });
+  });
+
+  document.getElementById("btnLimparSitMulti").addEventListener("click", () => {
+    filtroSituacoesMulti.clear();
+    wrap.querySelectorAll(".chk-filtro-sit-multi").forEach(c => { c.checked = false; });
+    atualizarLabelFiltroSitMulti();
+    renderizarTudo();
+  });
+}
+
+function atualizarLabelFiltroSitMulti() {
+  const lbl = document.getElementById("lblFiltroSitMulti");
+  if (!lbl) return;
+  const arr = Array.from(filtroSituacoesMulti);
+  if (arr.length === 0) {
+    lbl.textContent = "Todas as situações";
+    lbl.style.fontWeight = "400";
+  } else if (arr.length <= 2) {
+    lbl.textContent = arr.join(", ");
+    lbl.style.fontWeight = "600";
+  } else {
+    lbl.textContent = arr[0] + " +" + (arr.length - 1) + " selecionadas";
+    lbl.style.fontWeight = "600";
+  }
+}
+
 function isMotivoTransferido(raw) {
   const k = (raw || "").toString().trim().toLowerCase();
   return k === "transferred" || k === "transferido" || k.includes("transferred");
@@ -549,7 +639,7 @@ function obterDadosFiltrados() {
   const transpF = isAdmin
     ? document.getElementById("filtroTransportadora").value
     : obterTransportadoraUsuario();
-  const sitF = document.getElementById("filtroSituacao").value;
+  const sitF = document.getElementById("filtroSituacao")?.value || "";
   const buscaF = document.getElementById("filtroBusca").value.trim().toLowerCase();
 
   const rotasFiltradas = state.rotas.filter(r =>
@@ -563,7 +653,7 @@ function obterDadosFiltrados() {
     (!dataF || p.data_ocorrencia === dataF) &&
     (!cicloF || p.rota.includes(cicloF)) &&
     (!transpF || p.transportadora === transpF) &&
-    (!sitF || p.situacao === sitF) &&
+    (filtroSituacoesMulti.size > 0 ? filtroSituacoesMulti.has(p.situacao) : (!sitF || p.situacao === sitF)) &&
     (!buscaF || (p.id_pacote + " " + p.rota + " " + p.motorista + " " + p.placa + " " + p.motivo).toLowerCase().includes(buscaF))
   );
   return { rotasFiltradas, pacotesFiltrados };
@@ -576,12 +666,14 @@ function calcularMetricasConsolidadas(rotas, pacotes) {
   const falhasRotas = rotas.reduce((acc, r) => acc + (r.falhas || 0), 0);
 
   const revertidos = pacotes.filter(p => p.situacao === "Revertido").length;
+  const pendentesPainel = pacotes.filter(p => p.situacao === "Pendente").length;
   const naoRevertidos = pacotes.filter(p => p.situacao === "Não Revertido").length;
-  const pacotesAtivos = pacotes.filter(p => p.situacao !== "Revertido");
+  const pacotesAtivos = pacotes.filter(p => p.situacao !== "Revertido" && p.situacao !== "Pendente");
 
-  const falhasAtivas = Math.max(Math.max(0, falhasRotas - revertidos), pacotesAtivos.length);
-  const revPendentesSync = Math.max(0, falhasRotas - falhasAtivas);
-  const baseCalc = totalPacotes > 0 ? totalPacotes : (entregues + pendentes + falhasAtivas + revertidos);
+  const falhasAtivas = Math.max(Math.max(0, falhasRotas - revertidos - pendentesPainel), pacotesAtivos.length);
+  const falhasNaoAbsorvidas = Math.max(0, falhasRotas - pacotesAtivos.length - pendentesPainel);
+  const revPendentesSync = Math.min(revertidos, falhasNaoAbsorvidas);
+  const baseCalc = totalPacotes > 0 ? totalPacotes : (entregues + pendentes + falhasAtivas + revertidos + pendentesPainel);
 
   const entreguesEfetivos = baseCalc > 0
     ? Math.min(baseCalc, entregues + revPendentesSync)
@@ -600,6 +692,7 @@ function calcularMetricasConsolidadas(rotas, pacotes) {
     entreguesEfetivos,
     possiveisEntregues,
     pendentes,
+    pendentesPainel,
     falhasAtivas,
     revertidos,
     naoRevertidos,
@@ -670,8 +763,9 @@ function renderizarKPIs(rotas, pacotes) {
   const rotasComFalhaAtiva = rotas.filter(r => {
     const pR = pacotes.filter(p => p.rota === r.rota);
     const revR = pR.filter(p => p.situacao === "Revertido").length;
-    const ativosR = pR.filter(p => p.situacao !== "Revertido").length;
-    return Math.max(Math.max(0, (Number(r.falhas) || 0) - revR), ativosR) > 0;
+    const pendR = pR.filter(p => p.situacao === "Pendente").length;
+    const ativosR = pR.filter(p => p.situacao !== "Revertido" && p.situacao !== "Pendente").length;
+    return Math.max(Math.max(0, (Number(r.falhas) || 0) - revR - pendR), ativosR) > 0;
   }).length;
   document.getElementById("kpiTotalRotas").innerText = rotas.length;
   document.getElementById("kpiRotasFalhaSub").innerText = rotasComFalhaAtiva + " com falha • " + qtdAmb + " Ambulancia";
@@ -686,7 +780,7 @@ function renderizarKPIs(rotas, pacotes) {
   document.getElementById("kpiPendentes").innerText = m.pendentes;
   document.getElementById("kpiTotalPacotesSub").innerText = "Total: " + m.baseCalc + " pacotes";
   document.getElementById("kpiTotalFalhas").innerText = m.falhasAtivas;
-  document.getElementById("kpiNovasFalhasSub").innerText = novasFalhas + " novas falhas";
+  document.getElementById("kpiNovasFalhasSub").innerText = novasFalhas + " novas • " + m.pendentesPainel + " pendentes";
   document.getElementById("kpiEmTratativa").innerText = emTratativa;
   document.getElementById("kpiRevAlinhada").innerText = revAlinhada;
   document.getElementById("kpiAguardandoRetSub").innerText = aguardandoRet + " aguardando retorno";
@@ -849,8 +943,9 @@ function obterDivergenciasRotas(rotas) {
   (rotas || []).forEach(r => {
     const pacsRota = contarPacotesDaRota(r, pacsDia, rotasSet);
     const revRota = pacsRota.filter(p => p.situacao === "Revertido").length;
-    const ativosRota = pacsRota.filter(p => p.situacao !== "Revertido").length;
-    const falhasRotaAbertas = Math.max(0, (Number(r.falhas) || 0) - revRota);
+    const pendRota = pacsRota.filter(p => p.situacao === "Pendente").length;
+    const ativosRota = pacsRota.filter(p => p.situacao !== "Revertido" && p.situacao !== "Pendente").length;
+    const falhasRotaAbertas = Math.max(0, (Number(r.falhas) || 0) - revRota - pendRota);
     const faltantes = falhasRotaAbertas - ativosRota;
 
     if (faltantes > 0) {
@@ -926,7 +1021,7 @@ function renderizarGridRotas(rotas, pacotes) {
           stem_out_min: 0, is_ambulancia: false
         });
       }
-      if (p.situacao !== "Revertido") mapR.get(p.rota).falhas++;
+      if (p.situacao !== "Revertido" && p.situacao !== "Pendente") mapR.get(p.rota).falhas++;
     });
     lista = Array.from(mapR.values());
   }
@@ -943,9 +1038,10 @@ function renderizarGridRotas(rotas, pacotes) {
     const pacs = pacotes.filter(p => p.rota === r.rota || idsRota.has(p.id_pacote));
 
     const revDiaRota = pacsDiaRota.filter(p => p.situacao === "Revertido").length;
-    const ativosDiaRota = pacsDiaRota.filter(p => p.situacao !== "Revertido").length;
-    const ativosExibidos = pacs.filter(p => p.situacao !== "Revertido").length;
-    const falhasRotaAbertas = Math.max(0, (Number(r.falhas) || 0) - revDiaRota);
+    const pendDiaRota = pacsDiaRota.filter(p => p.situacao === "Pendente").length;
+    const ativosDiaRota = pacsDiaRota.filter(p => p.situacao !== "Revertido" && p.situacao !== "Pendente").length;
+    const ativosExibidos = pacs.filter(p => p.situacao !== "Revertido" && p.situacao !== "Pendente").length;
+    const falhasRotaAbertas = Math.max(0, (Number(r.falhas) || 0) - revDiaRota - pendDiaRota);
     const falhasExibidas = Math.max(falhasRotaAbertas, ativosExibidos);
     const faltantes = falhasRotaAbertas - ativosDiaRota;
 
@@ -959,7 +1055,8 @@ function renderizarGridRotas(rotas, pacotes) {
 
     const totalR = Number(r.total_pacotes) || 0;
     const entR = Number(r.entregues) || 0;
-    const revPendSyncR = Math.max(0, (Number(r.falhas) || 0) - falhasRotaAbertas);
+    const falhasNaoAbsorvidasR = Math.max(0, (Number(r.falhas) || 0) - ativosDiaRota - pendDiaRota);
+    const revPendSyncR = Math.min(revDiaRota, falhasNaoAbsorvidasR);
     const entEfetR = totalR > 0 ? Math.min(totalR, entR + revPendSyncR) : (entR + revPendSyncR);
     const dsRotaVal = totalR > 0 ? Number(((entEfetR / totalR) * 100).toFixed(2)) : (Number(r.ds_rota) || 0);
 
@@ -972,7 +1069,7 @@ function renderizarGridRotas(rotas, pacotes) {
     const amb = r.is_ambulancia
       ? '<br><span class="status-pill st-aguardando" style="font-size:10px;">AMBULANCIA</span>' : '';
 
-    const pacsCobraveis = pacs.filter(p => !["Revertido", "Não Revertido"].includes(p.situacao));
+    const pacsCobraveis = pacs.filter(p => !["Revertido", "Não Revertido", "Pendente"].includes(p.situacao));
     const cob = (isAdmin && pacsCobraveis.length > 0)
       ? '<button class="btn btn-yellow btn-sm" onclick="abrirModalCobrancaRota(\'' +
         pacsCobraveis[0].rota + '\', \'' + r.transportadora + '\')">Cobrar</button>' : "-";
@@ -1001,31 +1098,99 @@ function renderizarGridRotas(rotas, pacotes) {
   }).join("") || '<tr><td colspan="12" class="text-muted">Nenhuma rota.</td></tr>';
 }
 
+function atualizarBotaoAcaoMassa() {
+  const btn = document.getElementById("btnAbrirTratativaMassa");
+  if (!btn) return;
+  const qtd = pacotesSelecionadosMassa.size;
+  btn.disabled = qtd === 0;
+  btn.textContent = qtd > 0
+    ? "Alterar Status em Massa (" + qtd + " selecionado(s))"
+    : "Alterar Status em Massa (0)";
+  btn.style.opacity = qtd > 0 ? "1" : "0.55";
+  btn.style.cursor = qtd > 0 ? "pointer" : "not-allowed";
+}
+
 function renderizarTabelaPacotes(pacotes) {
   const tabela = document.getElementById("tabelaPacotes");
-  if (tabela && tabela.parentElement && isUsuarioAdmin()) {
-    let barra = tabela.parentElement.querySelector(".barra-incluir-pacote");
+  if (!tabela) return;
+
+  const idsVisiveis = new Set(pacotes.map(p => p.id_pacote));
+  for (const id of Array.from(pacotesSelecionadosMassa)) {
+    if (!idsVisiveis.has(id)) pacotesSelecionadosMassa.delete(id);
+  }
+
+  if (tabela.parentElement) {
+    let barra = tabela.parentElement.querySelector(".barra-acoes-pacotes");
     if (!barra) {
       barra = document.createElement("div");
-      barra.className = "barra-incluir-pacote";
-      barra.style.cssText = "display:flex;justify-content:flex-end;margin-bottom:10px;";
-      barra.innerHTML = '<button type="button" class="btn btn-primary btn-sm" onclick="abrirModalIncluirPacote()">+ Incluir Pacote Manual</button>';
+      barra.className = "barra-acoes-pacotes";
+      barra.style.cssText = "display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;";
+      barra.innerHTML =
+        '<div style="display:flex;align-items:center;gap:8px;">' +
+          '<button type="button" id="btnAbrirTratativaMassa" class="btn btn-yellow btn-sm" disabled>Alterar Status em Massa (0)</button>' +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:8px;">' +
+          (isUsuarioAdmin() ? '<button type="button" class="btn btn-primary btn-sm" onclick="abrirModalIncluirPacote()">+ Incluir Pacote Manual</button>' : '') +
+        '</div>';
       tabela.parentElement.insertBefore(barra, tabela);
+      document.getElementById("btnAbrirTratativaMassa").addEventListener("click", abrirModalTratativaMassa);
     }
   }
 
+  const trHead = tabela.querySelector("thead tr");
+  if (trHead && !trHead.querySelector(".th-chk-massa")) {
+    const thChk = document.createElement("th");
+    thChk.className = "th-chk-massa";
+    thChk.style.cssText = "width:36px;text-align:center;";
+    thChk.innerHTML = '<input type="checkbox" id="chkTodosPacotesMassa" title="Selecionar todos os pacotes filtrados" style="width:15px;height:15px;cursor:pointer;">';
+    trHead.insertBefore(thChk, trHead.firstChild);
+
+    document.getElementById("chkTodosPacotesMassa").addEventListener("change", (e) => {
+      const marcar = e.target.checked;
+      tabela.querySelectorAll(".chk-pacote-massa").forEach(chk => {
+        chk.checked = marcar;
+        if (marcar) pacotesSelecionadosMassa.add(chk.dataset.id);
+        else pacotesSelecionadosMassa.delete(chk.dataset.id);
+      });
+      atualizarBotaoAcaoMassa();
+    });
+  }
+
   const tbody = tabela.querySelector("tbody");
-  tbody.innerHTML = pacotes.map(p =>
-    '<tr><td>' + p.data_ocorrencia + '</td>' +
-    '<td><strong>' + p.rota + '</strong></td>' +
-    '<td><code>' + p.id_pacote + '</code></td>' +
-    '<td>' + p.motivo + '</td>' +
-    '<td>' + (p.motorista || "-") + '<br><small class="text-muted">' + (p.placa || "") + '</small></td>' +
-    '<td>' + p.transportadora + '</td>' +
-    '<td>' + renderBadgeSituacao(p.situacao) + '</td>' +
-    '<td><button class="btn btn-primary btn-sm" onclick="abrirModalTratativa(\'' +
-    p.id_pacote + '\')">Atualizar</button></td></tr>'
-  ).join("") || '<tr><td colspan="8" class="text-muted">Nenhum pacote.</td></tr>';
+  tbody.innerHTML = pacotes.map(p => {
+    const marcado = pacotesSelecionadosMassa.has(p.id_pacote) ? " checked" : "";
+    return '<tr>' +
+      '<td style="text-align:center;" onclick="event.stopPropagation()">' +
+        '<input type="checkbox" class="chk-pacote-massa" data-id="' + p.id_pacote + '"' + marcado + ' style="width:15px;height:15px;cursor:pointer;">' +
+      '</td>' +
+      '<td>' + p.data_ocorrencia + '</td>' +
+      '<td><strong>' + p.rota + '</strong></td>' +
+      '<td><code>' + p.id_pacote + '</code></td>' +
+      '<td>' + p.motivo + '</td>' +
+      '<td>' + (p.motorista || "-") + '<br><small class="text-muted">' + (p.placa || "") + '</small></td>' +
+      '<td>' + p.transportadora + '</td>' +
+      '<td>' + renderBadgeSituacao(p.situacao) + '</td>' +
+      '<td><button class="btn btn-primary btn-sm" onclick="abrirModalTratativa(\'' +
+      p.id_pacote + '\')">Atualizar</button></td></tr>';
+  }).join("") || '<tr><td colspan="9" class="text-muted">Nenhum pacote.</td></tr>';
+
+  tbody.querySelectorAll(".chk-pacote-massa").forEach(chk => {
+    chk.addEventListener("change", () => {
+      if (chk.checked) pacotesSelecionadosMassa.add(chk.dataset.id);
+      else pacotesSelecionadosMassa.delete(chk.dataset.id);
+      const chkTodos = document.getElementById("chkTodosPacotesMassa");
+      if (chkTodos) {
+        chkTodos.checked = pacotes.length > 0 && pacotes.every(p => pacotesSelecionadosMassa.has(p.id_pacote));
+      }
+      atualizarBotaoAcaoMassa();
+    });
+  });
+
+  const chkTodos = document.getElementById("chkTodosPacotesMassa");
+  if (chkTodos) {
+    chkTodos.checked = pacotes.length > 0 && pacotes.every(p => pacotesSelecionadosMassa.has(p.id_pacote));
+  }
+  atualizarBotaoAcaoMassa();
 }
 
 function agruparPacotesPorRota(rotas, listaPacotes) {
@@ -1067,7 +1232,7 @@ window.copiarLembreteAguardando = async (rota, transportadora) => {
   if (!isUsuarioAdmin()) return;
   const pacs = state.pacotes.filter(p =>
     p.rota === rota && p.transportadora === transportadora &&
-    p.situacao !== "Nova falha" && !["Revertido", "Não Revertido"].includes(p.situacao)
+    p.situacao !== "Nova falha" && !["Revertido", "Não Revertido", "Pendente"].includes(p.situacao)
   );
   if (pacs.length === 0) return;
   const infoRota = state.rotas.find(r => r.rota === rota) || {};
@@ -1094,7 +1259,7 @@ function renderizarCentralCobrancas(rotas, pacotes) {
   renderizarBannerDivergencias(container.parentElement, divergencias);
 
   const novas = pacotes.filter(p => p.situacao === "Nova falha");
-  const aguardando = pacotes.filter(p => p.situacao !== "Nova falha" && !["Revertido", "Não Revertido"].includes(p.situacao));
+  const aguardando = pacotes.filter(p => p.situacao !== "Nova falha" && !["Revertido", "Não Revertido", "Pendente"].includes(p.situacao));
 
   const gruposNovas = agruparPacotesPorRota(rotas, novas);
   const gruposAguardando = agruparPacotesPorRota(rotas, aguardando);
@@ -1170,7 +1335,7 @@ window.abrirModalCobrancaRota = (rota, transportadora, modo) => {
   );
   const pacsAbertos = state.pacotes.filter(p =>
     p.rota === rota && p.transportadora === transportadora &&
-    !["Revertido", "Não Revertido"].includes(p.situacao)
+    !["Revertido", "Não Revertido", "Pendente"].includes(p.situacao)
   );
   const pacs = (modo === "Nova falha" || pacsNovos.length > 0) ? pacsNovos : pacsAbertos;
 
@@ -1229,10 +1394,41 @@ document.getElementById("btnCopiarWppConfirmar").addEventListener("click", async
   alert("Mensagem copiada e " + novos.length + " pacote(s) movido(s) para Aguardando retorno!");
 });
 
+function garantirOpcaoPendenteSelect(sel) {
+  if (!sel) return;
+  if (!Array.from(sel.options).some(o => o.value === "Pendente")) {
+    const opt = document.createElement("option");
+    opt.value = "Pendente";
+    opt.textContent = "Pendente (Reentrega em rota)";
+    const optRevAlinhada = Array.from(sel.options).find(o => o.value === "Reversão alinhada");
+    if (optRevAlinhada) sel.insertBefore(opt, optRevAlinhada);
+    else sel.appendChild(opt);
+  }
+}
+
+function atualizarObrigatoriedadeObsIndividual(sit) {
+  const obsEl = document.getElementById("tratObservacoes");
+  if (!obsEl) return;
+  obsEl.removeAttribute("required");
+  const isNaoRev = sit === "Não Revertido";
+  obsEl.placeholder = isNaoRev
+    ? "Obrigatório para Não Revertido: descreva detalhadamente o motivo (mín. 10 caracteres)..."
+    : "Opcional para este status: adicione uma observação se desejar...";
+  const lbl = obsEl.closest(".form-group")?.querySelector("label");
+  if (lbl) {
+    lbl.textContent = isNaoRev
+      ? "Observações Detalhadas (Obrigatório - mín. 10 caracteres)"
+      : "Observações Detalhadas (Opcional)";
+  }
+}
+
 window.abrirModalTratativa = (idPacote) => {
   const p = state.pacotes.find(item => item.id_pacote === idPacote);
   if (!p) return;
   if (!isUsuarioAdmin() && p.transportadora !== obterTransportadoraUsuario()) return;
+
+  const selSit = document.getElementById("tratNovaSituacao");
+  garantirOpcaoPendenteSelect(selSit);
 
   document.getElementById("tratPacoteId").value = p.id_pacote;
   document.getElementById("tratRota").value = p.rota;
@@ -1243,8 +1439,9 @@ window.abrirModalTratativa = (idPacote) => {
     "<br><strong>Transportadora:</strong> " + p.transportadora +
     " | <strong>Situacao:</strong> " + p.situacao;
   document.getElementById("tratObservacoes").value = "";
-  document.getElementById("tratNovaSituacao").value = "Em tratativa";
+  selSit.value = "Em tratativa";
   document.getElementById("grupoJustificativaNaoRev").classList.add("hidden");
+  atualizarObrigatoriedadeObsIndividual("Em tratativa");
 
   let grp = document.getElementById("grupoMotivoReal");
   if (!grp) {
@@ -1267,6 +1464,7 @@ window.abrirModalTratativa = (idPacote) => {
 
 document.getElementById("tratNovaSituacao").addEventListener("change", (e) => {
   document.getElementById("grupoJustificativaNaoRev").classList.toggle("hidden", e.target.value !== "Não Revertido");
+  atualizarObrigatoriedadeObsIndividual(e.target.value);
 });
 
 document.getElementById("formTratativa").addEventListener("submit", async (e) => {
@@ -1289,11 +1487,13 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
   const observacoes = document.getElementById("tratObservacoes").value.trim();
   const justificativa = sitSolicitada === "Não Revertido" ? document.getElementById("tratJustificativa").value : null;
 
-  if (observacoes.length < 10) {
-    alert("Escreva pelo menos 10 caracteres.");
+  const isNaoRev = sitSolicitada === "Não Revertido";
+  if (isNaoRev && observacoes.length < 10) {
+    alert("Para Não Revertido, escreva uma observação com pelo menos 10 caracteres.");
     return;
   }
-  const isNaoRev = sitSolicitada === "Não Revertido";
+
+  const obsRegistro = observacoes || ("Status atualizado para " + sitSolicitada);
   const isAdmin = isUsuarioAdmin();
 
   const { error: errTrat } = await supabaseClient.from("tratativas").insert({
@@ -1302,7 +1502,7 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
     transportadora: transp,
     situacao_solicitada: sitSolicitada,
     motivo_nao_reversao: justificativa,
-    observacoes_detalhadas: observacoes,
+    observacoes_detalhadas: obsRegistro,
     funcionario_responsavel: currentProfile.nome_completo,
     criado_por_uid: currentUser.id,
     situacao_aprovacao: isNaoRev ? (isAdmin ? "Aprovada" : "Aguardando aprovação") : "N/A",
@@ -1330,7 +1530,7 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
     situacao_nova: isNaoRev && !isAdmin ? sitAnterior + " (Aguardando aprovacao)" : sitFinal,
     funcionario_responsavel: currentProfile.nome_completo,
     justificativa,
-    observacoes
+    observacoes: obsRegistro
   });
   fecharModal("modalTratativa");
   await carregarTodosDados();
@@ -1338,6 +1538,191 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
     ? "Solicitacao de Nao Revertido enviada para aprovacao da Gestao SRJ15!"
     : "Tratativa registrada!");
 });
+
+function abrirModalTratativaMassa() {
+  const selecionados = state.pacotes.filter(p => pacotesSelecionadosMassa.has(p.id_pacote));
+  if (selecionados.length === 0) return;
+
+  let modal = document.getElementById("modalTratativaMassa");
+  if (!modal) {
+    const styleTag = document.createElement("style");
+    styleTag.textContent = "#modalTratativaMassa:not(.hidden){display:flex !important;}";
+    document.head.appendChild(styleTag);
+
+    modal = document.createElement("div");
+    modal.id = "modalTratativaMassa";
+    modal.className = "modal-backdrop hidden";
+    modal.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,0.55);z-index:9999;align-items:center;justify-content:center;padding:16px;";
+    modal.innerHTML =
+      '<div class="modal-card" style="background:#fff;border-radius:12px;max-width:520px;width:100%;padding:20px;box-shadow:0 12px 32px rgba(0,0,0,0.25);">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">' +
+          '<h3 id="massaModalTitulo" style="margin:0;">Alterar Status em Massa</h3>' +
+          '<button type="button" class="btn btn-light btn-sm" onclick="fecharModal(\'modalTratativaMassa\')">X</button>' +
+        '</div>' +
+        '<div id="massaResumoPacotes" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;max-height:110px;overflow-y:auto;font-size:12px;color:#334155;margin-bottom:12px;"></div>' +
+        '<div style="display:flex;flex-direction:column;gap:10px;">' +
+          '<div id="massaGrupoMotivoReal" class="hidden" style="background:#fef3c7;border:1px solid #f59e0b;padding:10px;border-radius:8px;">' +
+            '<label style="font-size:12px;font-weight:700;color:#92400e;">Motivo Real (para pacotes sem motivo informado)</label>' +
+            '<select id="massaMotivoReal" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;margin-top:4px;"></select>' +
+          '</div>' +
+          '<div>' +
+            '<label style="font-size:12px;font-weight:700;">Nova Situação para Todos *</label>' +
+            '<select id="massaNovaSituacao" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;margin-top:4px;">' +
+              '<option value="Em tratativa">Em tratativa</option>' +
+              '<option value="Pendente">Pendente (Reentrega em rota)</option>' +
+              '<option value="Reversão alinhada">Reversão alinhada</option>' +
+              '<option value="Revertido">Revertido</option>' +
+              '<option value="Não Revertido">Não Revertido</option>' +
+            '</select>' +
+          '</div>' +
+          '<div id="massaGrupoJustificativa" class="hidden">' +
+            '<label style="font-size:12px;font-weight:700;">Justificativa de Não Reversão *</label>' +
+            '<select id="massaJustificativa" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;margin-top:4px;"></select>' +
+          '</div>' +
+          '<div>' +
+            '<label id="lblMassaObs" style="font-size:12px;font-weight:700;">Observações (Opcional)</label>' +
+            '<textarea id="massaObservacoes" rows="3" placeholder="Opcional para este status..." style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:6px;margin-top:4px;"></textarea>' +
+          '</div>' +
+          '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">' +
+            '<button type="button" class="btn btn-light" onclick="fecharModal(\'modalTratativaMassa\')">Cancelar</button>' +
+            '<button type="button" id="btnConfirmarTratativaMassa" class="btn btn-primary">Aplicar em Todos</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(modal);
+
+    const optsMot = ["Não visitado", "Comércio fechado", "Comprador ausente", "Área inacessível", "Comprador mudou-se", "Recusado pelo comprador", "Pacote de outra área", "Palavra-chave incorreta", "Endereço incorreto", "Faltante", "Pacote avariado", "Fraude"]
+      .map(m => '<option value="' + m + '">' + m + '</option>').join("");
+    document.getElementById("massaMotivoReal").innerHTML = '<option value="">-- Selecione o motivo real --</option>' + optsMot;
+
+    document.getElementById("massaNovaSituacao").addEventListener("change", (e) => {
+      const isNaoRev = e.target.value === "Não Revertido";
+      document.getElementById("massaGrupoJustificativa").classList.toggle("hidden", !isNaoRev);
+      document.getElementById("lblMassaObs").textContent = isNaoRev
+        ? "Observações Detalhadas (Obrigatório - mín. 10 caracteres)"
+        : "Observações (Opcional)";
+      document.getElementById("massaObservacoes").placeholder = isNaoRev
+        ? "Obrigatório para Não Revertido: descreva o motivo (mín. 10 caracteres)..."
+        : "Opcional para este status...";
+    });
+
+    document.getElementById("btnConfirmarTratativaMassa").addEventListener("click", async () => {
+      const listaAlvo = state.pacotes.filter(p => pacotesSelecionadosMassa.has(p.id_pacote));
+      if (listaAlvo.length === 0) return;
+
+      const grpMot = document.getElementById("massaGrupoMotivoReal");
+      let motivoRealEscolhido = "";
+      if (grpMot && !grpMot.classList.contains("hidden")) {
+        motivoRealEscolhido = document.getElementById("massaMotivoReal").value;
+        if (!motivoRealEscolhido) {
+          alert("Selecione o Motivo Real para os pacotes sem motivo informado.");
+          return;
+        }
+      }
+
+      const sitSolicitada = document.getElementById("massaNovaSituacao").value;
+      const isNaoRev = sitSolicitada === "Não Revertido";
+      const observacoes = document.getElementById("massaObservacoes").value.trim();
+      const justificativa = isNaoRev ? document.getElementById("massaJustificativa").value : null;
+
+      if (isNaoRev && observacoes.length < 10) {
+        alert("Para Não Revertido, escreva uma observação com pelo menos 10 caracteres.");
+        return;
+      }
+
+      const btnSalvar = document.getElementById("btnConfirmarTratativaMassa");
+      btnSalvar.disabled = true;
+      btnSalvar.textContent = "Salvando...";
+
+      try {
+        const isAdmin = isUsuarioAdmin();
+        const obsRegistro = observacoes || ("Atualizado em massa para " + sitSolicitada);
+        const agoraISO = new Date().toISOString();
+
+        if (motivoRealEscolhido) {
+          const idsSemMotivo = listaAlvo
+            .filter(p => normalizarMotivo(p.motivo) === "Motivo não informado")
+            .map(p => p.id_pacote);
+          if (idsSemMotivo.length > 0) {
+            await supabaseClient.from("pacotes").update({ motivo: motivoRealEscolhido }).in("id_pacote", idsSemMotivo);
+          }
+        }
+
+        const linhasTrat = listaAlvo.map(p => ({
+          id_pacote: p.id_pacote,
+          rota: p.rota,
+          transportadora: p.transportadora,
+          situacao_solicitada: sitSolicitada,
+          motivo_nao_reversao: justificativa,
+          observacoes_detalhadas: obsRegistro,
+          funcionario_responsavel: currentProfile.nome_completo,
+          criado_por_uid: currentUser.id,
+          situacao_aprovacao: isNaoRev ? (isAdmin ? "Aprovada" : "Aguardando aprovação") : "N/A",
+          responsavel_decisao_gestao: (isNaoRev && isAdmin) ? currentProfile.nome_completo : null,
+          data_hora_decisao: (isNaoRev && isAdmin) ? agoraISO : null
+        }));
+
+        const { error: errTrat } = await supabaseClient.from("tratativas").insert(linhasTrat);
+        if (errTrat) {
+          alert("Erro ao registrar tratativas: " + errTrat.message);
+          return;
+        }
+
+        if (!isNaoRev || isAdmin) {
+          await supabaseClient.from("pacotes")
+            .update({ situacao: sitSolicitada, atualizado_em: agoraISO })
+            .in("id_pacote", listaAlvo.map(p => p.id_pacote));
+        }
+
+        const linhasHist = listaAlvo.map(p => ({
+          id_pacote: p.id_pacote,
+          rota: p.rota,
+          transportadora: p.transportadora,
+          evento: isNaoRev && !isAdmin ? "Solicitacao Nao Revertido (Massa)" : "Atualizacao tratativa (Massa)",
+          situacao_anterior: p.situacao,
+          situacao_nova: isNaoRev && !isAdmin ? p.situacao + " (Aguardando aprovacao)" : sitSolicitada,
+          funcionario_responsavel: currentProfile.nome_completo,
+          justificativa,
+          observacoes: obsRegistro
+        }));
+        await supabaseClient.from("historico").insert(linhasHist);
+
+        pacotesSelecionadosMassa.clear();
+        fecharModal("modalTratativaMassa");
+        await carregarTodosDados();
+        alert(
+          isNaoRev && !isAdmin
+            ? listaAlvo.length + " solicitacao(oes) de Nao Revertido enviada(s) para aprovacao da Gestao SRJ15!"
+            : listaAlvo.length + " pacote(s) atualizado(s) para '" + sitSolicitada + "'!"
+        );
+      } finally {
+        btnSalvar.disabled = false;
+        btnSalvar.textContent = "Aplicar em Todos";
+      }
+    });
+  }
+
+  document.getElementById("massaModalTitulo").textContent = "Alterar Status em Massa (" + selecionados.length + " pacote(s))";
+  document.getElementById("massaResumoPacotes").innerHTML = selecionados
+    .map(p => '<span style="display:inline-block;background:#e2e8f0;padding:2px 6px;border-radius:4px;margin:2px;"><b>' + p.id_pacote + '</b> (' + p.rota + ')</span>')
+    .join(" ");
+
+  const temSemMotivo = selecionados.some(p => normalizarMotivo(p.motivo) === "Motivo não informado");
+  document.getElementById("massaGrupoMotivoReal").classList.toggle("hidden", !temSemMotivo);
+  document.getElementById("massaMotivoReal").value = "";
+
+  const justs = (state.parametros.JUSTIFICATIVAS_NAO_REVERTIDO ||
+    "Cliente nao localizado|Cliente recusou|Endereco incorreto|Area de risco|Prazo expirado|Outro motivo").split("|");
+  document.getElementById("massaJustificativa").innerHTML =
+    justs.map(j => '<option value="' + j.trim() + '">' + j.trim() + '</option>').join("");
+
+  const selMassa = document.getElementById("massaNovaSituacao");
+  selMassa.value = "Em tratativa";
+  document.getElementById("massaObservacoes").value = "";
+  selMassa.dispatchEvent(new Event("change"));
+
+  modal.classList.remove("hidden");
+}
 
 function renderizarAprovacoesPendentes() {
   if (!isUsuarioAdmin()) return;
@@ -1567,8 +1952,9 @@ function gerarTextoReportHoraHora() {
   const topFalhas = [...rotas].map(r => {
     const pR = pacs.filter(p => p.rota === r.rota);
     const revR = pR.filter(p => p.situacao === "Revertido").length;
-    const ativosR = pR.filter(p => p.situacao !== "Revertido").length;
-    const falAtivasR = Math.max(Math.max(0, (Number(r.falhas) || 0) - revR), ativosR);
+    const pendR = pR.filter(p => p.situacao === "Pendente").length;
+    const ativosR = pR.filter(p => p.situacao !== "Revertido" && p.situacao !== "Pendente").length;
+    const falAtivasR = Math.max(Math.max(0, (Number(r.falhas) || 0) - revR - pendR), ativosR);
     return { ...r, falAtivasR };
   }).filter(r => r.falAtivasR > 0)
     .sort((a, b) => (b.falAtivasR - a.falAtivasR) || (b.pendentes - a.pendentes)).slice(0, 5)
@@ -1579,8 +1965,9 @@ function gerarTextoReportHoraHora() {
     .map((r, i) => {
       const pR = pacs.filter(p => p.rota === r.rota);
       const revR = pR.filter(p => p.situacao === "Revertido").length;
-      const ativosR = pR.filter(p => p.situacao !== "Revertido").length;
-      const falAtivasR = Math.max(Math.max(0, (Number(r.falhas) || 0) - revR), ativosR);
+      const pendR = pR.filter(p => p.situacao === "Pendente").length;
+      const ativosR = pR.filter(p => p.situacao !== "Revertido" && p.situacao !== "Pendente").length;
+      const falAtivasR = Math.max(Math.max(0, (Number(r.falhas) || 0) - revR - pendR), ativosR);
       return (i + 1) + ". " + r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + ") | ORH: " + formatarMinutosHHMM(r.orh_min) + " | Pend: " + r.pendentes + " | Falhas: " + falAtivasR;
     });
 
@@ -1598,7 +1985,7 @@ function gerarTextoReportHoraHora() {
     "- Stem Out M\u00e9dio: " + formatarMinutosHHMM(medStem) + " | ORH < 08:40h: " + finOk + "/" + fin.length, "",
     e(0x1F6E0) + " *Status das Tratativas (Insucessos)*",
     "- Nova falha: " + novas + " | Aguardando retorno: " + aguard,
-    "- Em tratativa: " + trat + " | Revers\u00e3o alinhada: " + alinh,
+    "- Em tratativa: " + trat + " | Pendente (reentrega): " + m.pendentesPainel + " | Revers\u00e3o alinhada: " + alinh,
     "- Revertidos: *" + m.revertidos + "* | N\u00e3o Revertidos: *" + m.naoRevertidos + "*", "",
     e(0x1F4CB) + " *Motivos de Insucesso (Total vs. N\u00e3o Revertidos)*",
     linhasResumo.length ? linhasResumo.join(nl) : "Nenhum insucesso registrado."
@@ -1617,6 +2004,10 @@ function gerarTextoReportHoraHora() {
 }
 
 function configurarEventosUI() {
+  inicializarMultiFiltroSituacao();
+  const obsIndiv = document.getElementById("tratObservacoes");
+  if (obsIndiv) obsIndiv.removeAttribute("required");
+
   document.querySelectorAll(".nav-tab").forEach(btn => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".nav-tab").forEach(b => b.classList.remove("active"));
@@ -1626,13 +2017,16 @@ function configurarEventosUI() {
     });
   });
   ["filtroData", "filtroCiclo", "filtroTransportadora", "filtroSituacao", "filtroBusca"]
-    .forEach(id => document.getElementById(id).addEventListener("input", renderizarTudo));
+    .forEach(id => document.getElementById(id)?.addEventListener("input", renderizarTudo));
 
   const btnLimpar = document.getElementById("btnLimparFiltros");
   btnLimpar.addEventListener("click", () => {
     document.getElementById("filtroCiclo").value = "";
     if (isUsuarioAdmin()) document.getElementById("filtroTransportadora").value = "";
     document.getElementById("filtroSituacao").value = "";
+    filtroSituacoesMulti.clear();
+    document.querySelectorAll(".chk-filtro-sit-multi").forEach(c => { c.checked = false; });
+    atualizarLabelFiltroSitMulti();
     document.getElementById("filtroBusca").value = "";
     renderizarTudo();
   });
@@ -1847,8 +2241,9 @@ window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
   const opcoes = rotasDia.map(r => {
     const pacsR = state.pacotes.filter(p => p.data_ocorrencia === dataAlvo && p.rota === r.rota);
     const revR = pacsR.filter(p => p.situacao === "Revertido").length;
-    const ativosR = pacsR.filter(p => p.situacao !== "Revertido").length;
-    const falt = Math.max(0, (Number(r.falhas) || 0) - revR) - ativosR;
+    const pendR = pacsR.filter(p => p.situacao === "Pendente").length;
+    const ativosR = pacsR.filter(p => p.situacao !== "Revertido" && p.situacao !== "Pendente").length;
+    const falt = Math.max(0, (Number(r.falhas) || 0) - revR - pendR) - ativosR;
     const tag = falt > 0 ? " [FALTAM " + falt + " ID]" : "";
     return '<option value="' + r.rota + '">' + r.rota + " - " + r.transportadora + " (" + (r.motorista || "-") + ")" + tag + "</option>";
   });
@@ -1901,6 +2296,7 @@ window.fecharDiaGerarPlanilha = async () => {
     const cabecalho = [
       "Data", "Ciclo", "Rota", "Transportadora", "Motorista", "Placa",
       "ID Pacote", "Motivo Insucesso", "Situacao Final",
+      "Motivo Nao Reversao", "Observacoes Nao Revertido",
       "Entregues Rota", "Pendentes Rota", "Falhas Rota",
       "DS Rota (%)", "DS Real Dia (%)", "Fechado Por", "Fechado Em"
     ];
@@ -1912,16 +2308,90 @@ window.fecharDiaGerarPlanilha = async () => {
       const ciclo = (String(p.rota || "").match(/_(AM\d*|PM\d*|SD\d*)/i)?.[1] || "-").toUpperCase();
       const dsRotaFmt = rInfo.ds_rota ? String(rInfo.ds_rota).replace(".", ",") + "%" : "-";
 
+      const isNaoRev = p.situacao === "Não Revertido" || p.situacao === "N\u00e3o Revertido";
+      let motivoNaoRev = "-";
+      let obsNaoRev = "-";
+
+      if (isNaoRev) {
+        const tratNaoRev = state.tratativas.find(t =>
+          t.id_pacote === p.id_pacote &&
+          (t.situacao_solicitada === "Não Revertido" || t.situacao_solicitada === "N\u00e3o Revertido") &&
+          t.observacoes_detalhadas
+        ) || state.tratativas.find(t => t.id_pacote === p.id_pacote && t.observacoes_detalhadas);
+
+        const histNaoRev = state.historico.find(h =>
+          h.id_pacote === p.id_pacote && h.observacoes && h.observacoes !== "-"
+        );
+
+        motivoNaoRev = (tratNaoRev?.motivo_nao_reversao || histNaoRev?.justificativa || "-").trim();
+        obsNaoRev = (tratNaoRev?.observacoes_detalhadas || histNaoRev?.observacoes || "Sem observacao registrada").trim();
+      }
+
       return [
         dataBR, ciclo, p.rota || "", p.transportadora || rInfo.transportadora || "",
         p.motorista || rInfo.motorista || "", p.placa || rInfo.placa || "",
         String(p.id_pacote || ""), p.motivo || "", p.situacao || "",
+        motivoNaoRev, obsNaoRev,
         rInfo.entregues ?? "-", rInfo.pendentes ?? "-", rInfo.falhas ?? "-",
         dsRotaFmt, dsRealDia, currentProfile.nome_completo, agoraBR
       ].map(escCsv).join(",");
     });
 
-    const csvConteudo = "\uFEFF" + [cabecalho.map(escCsv).join(","), ...linhas].join("\r\n");
+    const nomesTransp = Array.from(new Set([
+      ...rotasDia.map(r => r.transportadora),
+      ...pacsDia.map(p => p.transportadora)
+    ])).filter(Boolean).sort();
+
+    const cabecalhoResumoTransp = [
+      "Transportadora", "Rotas", "Total Pacotes", "Entregues", "Pendentes",
+      "Total Insucessos", "Revertidos", "Nao Revertidos",
+      "Em Tratativa / Pendente", "Taxa de Reversao (%)", "DS Real (%)"
+    ];
+
+    const linhasResumoTransp = nomesTransp.map(nomeT => {
+      const rT = rotasDia.filter(r => r.transportadora === nomeT);
+      const pT = pacsDia.filter(p => p.transportadora === nomeT);
+      const mT = calcularMetricasConsolidadas(rT, pT);
+      const totalInsT = mT.falhasAtivas + mT.revertidos;
+      const emTratOutrosT = Math.max(0, mT.falhasAtivas - mT.naoRevertidos);
+      const taxaRevT = totalInsT > 0
+        ? ((mT.revertidos / totalInsT) * 100).toFixed(1).replace(".", ",") + "%"
+        : "0,0%";
+      const dsRealT = mT.baseCalc > 0
+        ? mT.dsReal.toFixed(2).replace(".", ",") + "%"
+        : "-";
+
+      return [
+        nomeT, rT.length, mT.baseCalc, mT.entreguesEfetivos, mT.pendentes,
+        totalInsT, mT.revertidos, mT.naoRevertidos,
+        emTratOutrosT, taxaRevT, dsRealT
+      ].map(escCsv).join(",");
+    });
+
+    const totalInsGeral = mDia.falhasAtivas + mDia.revertidos;
+    const emTratGeral = Math.max(0, mDia.falhasAtivas - mDia.naoRevertidos);
+    const taxaRevGeral = totalInsGeral > 0
+      ? ((mDia.revertidos / totalInsGeral) * 100).toFixed(1).replace(".", ",") + "%"
+      : "0,0%";
+
+    const linhaTotalGeral = [
+      "TOTAL GERAL SRJ15", rotasDia.length, mDia.baseCalc, mDia.entreguesEfetivos, mDia.pendentes,
+      totalInsGeral, mDia.revertidos, mDia.naoRevertidos,
+      emTratGeral, taxaRevGeral, dsRealDia
+    ].map(escCsv).join(",");
+
+    const blocoCsv = [
+      cabecalho.map(escCsv).join(","),
+      ...linhas,
+      "",
+      "",
+      [escCsv("RESUMO CONSOLIDADO POR TRANSPORTADORA - " + dataBR)].join(","),
+      cabecalhoResumoTransp.map(escCsv).join(","),
+      ...linhasResumoTransp,
+      linhaTotalGeral
+    ];
+
+    const csvConteudo = "\uFEFF" + blocoCsv.join("\r\n");
     const blob = new Blob([csvConteudo], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -1989,6 +2459,7 @@ function analisarRotasOperacao(rotas, dt) {
   const taxasValidas = [];
   const inativas = [];
   const baixaPerf = [];
+  const historicoStem = [];
 
   (rotas || []).forEach(r => {
     const ent = Number(r.entregues) || 0;
@@ -1998,6 +2469,11 @@ function analisarRotasOperacao(rotas, dt) {
     const minZona = calcularMinutosZona(r);
     const pacH = calcularPacotesPorHora(r);
     const finalizada = String(r.situacao_operacional || "").toLowerCase() === "finalizada" || pend === 0;
+    const jaIniciouEntregas = (ent + falhas) > 0;
+
+    if (stemOut > MAX_STEM_OUT_MIN) {
+      historicoStem.push({ ...r, stemOut, finalizada, jaIniciouEntregas });
+    }
 
     if (pacH !== null && minZona >= 15) taxasValidas.push(pacH);
 
@@ -2005,13 +2481,13 @@ function analisarRotasOperacao(rotas, dt) {
       const reg = mapaMov[r.rota];
       let minsParado = reg ? Math.floor((Date.now() - reg.ts) / 60000) : 0;
       const ozh = Number(r.ozh_min) || 0;
-      if ((ent + falhas) === 0 && ozh >= MINUTOS_INATIVIDADE) {
+      if (!jaIniciouEntregas && ozh >= MINUTOS_INATIVIDADE) {
         minsParado = Math.max(minsParado, ozh);
       }
 
-      const jaIniciou = (ent + falhas) > 0 || minZona > 0;
+      const jaIniciou = jaIniciouEntregas || minZona > 0;
       const alertaParada = jaIniciou && minsParado >= MINUTOS_INATIVIDADE;
-      const alertaStem = stemOut > MAX_STEM_OUT_MIN;
+      const alertaStem = !jaIniciouEntregas && stemOut > MAX_STEM_OUT_MIN;
 
       if (alertaParada || alertaStem) {
         const gravidade = Math.max(alertaParada ? minsParado : 0, alertaStem ? stemOut : 0);
@@ -2026,12 +2502,13 @@ function analisarRotasOperacao(rotas, dt) {
 
   inativas.sort((a, b) => b.gravidade - a.gravidade);
   baixaPerf.sort((a, b) => a.pacH - b.pacH);
+  historicoStem.sort((a, b) => b.stemOut - a.stemOut);
 
   const mediaGeral = taxasValidas.length > 0
     ? (taxasValidas.reduce((s, v) => s + v, 0) / taxasValidas.length)
     : null;
 
-  return { mediaGeral, qtdMedidas: taxasValidas.length, inativas, baixaPerf };
+  return { mediaGeral, qtdMedidas: taxasValidas.length, inativas, baixaPerf, historicoStem };
 }
 
 function atualizarCardKpiMedia(analise) {
@@ -2078,10 +2555,10 @@ window.copiarAlertaOperacionalWpp = async (tipo, rota) => {
 
   if (tipo === "inativa") {
     const detalhes = [];
-    if (r.alertaStem) detalhes.push("Tempo de deslocamento (Stem Out): " + formatarTempoMin(r.stemOut) + " (limite: 1h 30m)");
+    if (r.alertaStem) detalhes.push("Tempo de deslocamento (Stem Out): " + formatarTempoMin(r.stemOut) + " (limite: 1h 30m — ainda sem 1ª entrega)");
     if (r.alertaParada) detalhes.push("Tempo sem evolucao na rota: " + formatarTempoMin(r.minsParado));
     const titulo = r.alertaStem && !r.alertaParada
-      ? "ALERTA DE MONITORAMENTO - DESLOCAMENTO ACIMA DE 1H30 (" + r.transportadora.toUpperCase() + ")"
+      ? "ALERTA DE MONITORAMENTO - DESLOCAMENTO ACIMA DE 1H30 SEM INICIO (" + r.transportadora.toUpperCase() + ")"
       : "ALERTA DE MONITORAMENTO - ROTA INATIVA (" + r.transportadora.toUpperCase() + ")";
 
     msg = [
@@ -2164,7 +2641,7 @@ function renderizarPainelAlertas() {
   const linhasInativas = analise.inativas.map(r => {
     const tags = [];
     if (r.alertaStem) {
-      tags.push('<span style="display:inline-block;background:#ffedd5;color:#9a3412;border:1px solid #fb923c;padding:2px 8px;border-radius:999px;font-weight:700;font-size:11px;margin:2px 0;">Stem Out: ' + formatarTempoMin(r.stemOut) + ' (&gt; 90m)</span>');
+      tags.push('<span style="display:inline-block;background:#ffedd5;color:#9a3412;border:1px solid #fb923c;padding:2px 8px;border-radius:999px;font-weight:700;font-size:11px;margin:2px 0;">Stem Out: ' + formatarTempoMin(r.stemOut) + ' (&gt; 90m s/ 1ª entrega)</span>');
     }
     if (r.alertaParada) {
       tags.push('<span style="display:inline-block;background:#fee2e2;color:#991b1b;border:1px solid #f87171;padding:2px 8px;border-radius:999px;font-weight:700;font-size:11px;margin:2px 0;">Sem evolucao: ' + formatarTempoMin(r.minsParado) + '</span>');
@@ -2182,7 +2659,7 @@ function renderizarPainelAlertas() {
       '<td class="text-red">' + (r.falhas || 0) + '</td>' +
       tdAcao +
     '</tr>';
-  }).join("") || '<tr><td colspan="' + colsSpan + '" class="text-muted">Nenhuma rota inativa (30+ min sem atualizacao ou Stem Out &gt; 90 min) no momento.</td></tr>';
+  }).join("") || '<tr><td colspan="' + colsSpan + '" class="text-muted">Nenhuma rota inativa (30+ min sem atualizacao ou Stem Out &gt; 90 min antes de iniciar) no momento.</td></tr>';
 
   const linhasBaixaPerf = analise.baixaPerf.map(r => {
     const pacHFmt = r.pacH !== null ? r.pacH.toFixed(1).replace(".", ",") + " pac/h" : "0,0 pac/h";
@@ -2201,17 +2678,34 @@ function renderizarPainelAlertas() {
     '</tr>';
   }).join("") || '<tr><td colspan="' + colsSpan + '" class="text-muted">Todas as rotas ativas estao performando dentro ou acima da meta de 5,0 pac/h.</td></tr>';
 
+  const linhasHistStem = analise.historicoStem.map(r => {
+    const statusBadge = r.finalizada
+      ? '<span class="status-pill st-revertido">Finalizada</span>'
+      : (r.jaIniciouEntregas
+          ? '<span class="status-pill st-tratativa">Em rota (já iniciou)</span>'
+          : '<span class="status-pill st-nova">Aguardando 1ª entrega</span>');
+    return '<tr>' +
+      '<td><strong>' + r.rota + '</strong></td>' +
+      '<td>' + r.transportadora + '</td>' +
+      '<td>' + (r.motorista || "-") + '<br><small class="text-muted">' + (r.placa || "-") + '</small></td>' +
+      '<td><span style="display:inline-block;background:#ffedd5;color:#9a3412;border:1px solid #fb923c;padding:2px 8px;border-radius:999px;font-weight:700;font-size:12px;">' + formatarTempoMin(r.stemOut) + '</span></td>' +
+      '<td><small>OZH: <b>' + formatarMinutosHHMM(r.ozh_min) + '</b> | ORH: <b>' + formatarMinutosHHMM(r.orh_min) + '</b></small></td>' +
+      '<td><span class="text-green"><b>' + (r.entregues || 0) + '</b></span> / ' + (r.pendentes || 0) + '</td>' +
+      '<td>' + statusBadge + '</td>' +
+    '</tr>';
+  }).join("") || '<tr><td colspan="7" class="text-muted">Nenhuma rota registrou deslocamento (Stem Out) acima de 90 min nesta data.</td></tr>';
+
   painel.innerHTML =
     '<div class="card" style="margin-bottom:18px;border-left:5px solid #dc2626;">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
-        '<h3 style="margin:0;color:#991b1b;">1. ROTAS INATIVAS (30+ MIN SEM ATUALIZACAO OU STEM OUT &gt; 90 MIN)</h3>' +
+        '<h3 style="margin:0;color:#991b1b;">1. ROTAS INATIVAS (30+ MIN SEM ATUALIZACAO OU STEM OUT &gt; 90 MIN ANTES DA 1ª ENTREGA)</h3>' +
         '<span class="status-pill st-nova">' + analise.inativas.length + ' rota(s)</span>' +
       '</div>' +
       '<table class="data-table"><thead><tr>' +
         '<th>Rota</th><th>Transportadora</th><th>Motorista / Placa</th><th>Motivo / Tempo</th><th>Entregues</th><th>Pendentes</th><th>Falhas</th>' + thAcao +
       '</tr></thead><tbody>' + linhasInativas + '</tbody></table>' +
     '</div>' +
-    '<div class="card" style="border-left:5px solid #f59e0b;">' +
+    '<div class="card" style="margin-bottom:18px;border-left:5px solid #f59e0b;">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
         '<h3 style="margin:0;color:#92400e;">2. BAIXA PERFORMANCE (ABAIXO DE 5,0 PACOTES / HORA)</h3>' +
         '<span class="status-pill st-aguardando">' + analise.baixaPerf.length + ' rota(s)</span>' +
@@ -2219,6 +2713,15 @@ function renderizarPainelAlertas() {
       '<table class="data-table"><thead><tr>' +
         '<th>Rota</th><th>Transportadora</th><th>Motorista / Placa</th><th>Ritmo Atual</th><th>Tempo Zona (OZH)</th><th>Entregues</th><th>Pendentes</th>' + thAcao +
       '</tr></thead><tbody>' + linhasBaixaPerf + '</tbody></table>' +
+    '</div>' +
+    '<div class="card" style="border-left:5px solid #64748b;">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
+        '<h3 style="margin:0;color:#334155;">3. HISTÓRICO DE DESLOCAMENTO &gt; 90 MIN (ROTAS DO DIA)</h3>' +
+        '<span class="status-pill st-tratativa">' + analise.historicoStem.length + ' rota(s)</span>' +
+      '</div>' +
+      '<table class="data-table"><thead><tr>' +
+        '<th>Rota</th><th>Transportadora</th><th>Motorista / Placa</th><th>Stem Out</th><th>Tempos (OZH / ORH)</th><th>Entregues / Pend.</th><th>Situação</th>' +
+      '</tr></thead><tbody>' + linhasHistStem + '</tbody></table>' +
     '</div>';
 }
 
@@ -2236,6 +2739,9 @@ window.focarTransportadora = (nome) => {
 };
 
 function renderBadgeSituacao(sit) {
+  if (sit === "Pendente") {
+    return '<span class="status-pill" style="background:#e0f2fe;color:#0369a1;border:1px solid #7dd3fc;">Pendente</span>';
+  }
   const m = {
     "Nova falha": "st-nova",
     "Aguardando retorno": "st-aguardando",
