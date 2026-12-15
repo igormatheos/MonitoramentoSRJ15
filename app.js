@@ -648,15 +648,17 @@ function obterDadosFiltrados() {
     (!transpF || r.transportadora === transpF) &&
     (!buscaF || (r.rota + " " + r.motorista + " " + r.placa + " " + r.transportadora).toLowerCase().includes(buscaF))
   );
-  const pacotesFiltrados = state.pacotes.filter(p =>
+  const pacotesBaseSemSituacao = state.pacotes.filter(p =>
     !isMotivoTransferido(p.motivo) &&
     (!dataF || p.data_ocorrencia === dataF) &&
     (!cicloF || p.rota.includes(cicloF)) &&
     (!transpF || p.transportadora === transpF) &&
-    (filtroSituacoesMulti.size > 0 ? filtroSituacoesMulti.has(p.situacao) : (!sitF || p.situacao === sitF)) &&
     (!buscaF || (p.id_pacote + " " + p.rota + " " + p.motorista + " " + p.placa + " " + p.motivo).toLowerCase().includes(buscaF))
   );
-  return { rotasFiltradas, pacotesFiltrados };
+  const pacotesFiltrados = pacotesBaseSemSituacao.filter(p =>
+    filtroSituacoesMulti.size > 0 ? filtroSituacoesMulti.has(p.situacao) : (!sitF || p.situacao === sitF)
+  );
+  return { rotasFiltradas, pacotesFiltrados, pacotesBaseSemSituacao };
 }
 
 function calcularMetricasConsolidadas(rotas, pacotes) {
@@ -702,12 +704,13 @@ function calcularMetricasConsolidadas(rotas, pacotes) {
 }
 
 function renderizarTudo() {
-  const { rotasFiltradas, pacotesFiltrados } = obterDadosFiltrados();
+  const { rotasFiltradas, pacotesFiltrados, pacotesBaseSemSituacao } = obterDadosFiltrados();
   renderizarKPIs(rotasFiltradas, pacotesFiltrados);
   if (isUsuarioAdmin()) {
     renderizarTabelaTransportadoras(rotasFiltradas, pacotesFiltrados);
   }
   renderizarGridRotas(rotasFiltradas, pacotesFiltrados);
+  renderizarResumoAnaliticoPacotes(pacotesBaseSemSituacao);
   renderizarTabelaPacotes(pacotesFiltrados);
   if (isUsuarioAdmin()) {
     renderizarCentralCobrancas(rotasFiltradas, pacotesFiltrados);
@@ -1096,6 +1099,192 @@ function renderizarGridRotas(rotas, pacotes) {
       '<tr id="det_' + idx + '" class="expand-row hidden"><td colspan="12">' +
       '<strong>Pacotes na rota ' + r.rota + ':</strong>' + sub + '</td></tr>';
   }).join("") || '<tr><td colspan="12" class="text-muted">Nenhuma rota.</td></tr>';
+}
+
+function escaparHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function obterObservacaoNaoRevertidoPacote(p) {
+  const tratNaoRev = state.tratativas.find(t =>
+    t.id_pacote === p.id_pacote &&
+    (t.situacao_solicitada === "Não Revertido" || t.situacao_solicitada === "N\u00e3o Revertido") &&
+    t.observacoes_detalhadas
+  ) || state.tratativas.find(t => t.id_pacote === p.id_pacote && t.observacoes_detalhadas);
+
+  const histNaoRev = state.historico.find(h =>
+    h.id_pacote === p.id_pacote && h.observacoes && h.observacoes !== "-"
+  );
+
+  const obs = (tratNaoRev?.observacoes_detalhadas || histNaoRev?.observacoes || "Sem observação registrada").trim();
+  return obs || "Sem observação registrada";
+}
+
+function renderizarResumoAnaliticoPacotes(pacotesBase) {
+  const tabela = document.getElementById("tabelaPacotes");
+  if (!tabela) return;
+  const painelTab = tabela.closest(".tab-panel");
+  const cardTabela = tabela.closest(".card");
+  if (!painelTab || !cardTabela) return;
+
+  let painelResumo = document.getElementById("painelResumoAnaliticoPacotes");
+  if (!painelResumo) {
+    painelResumo = document.createElement("div");
+    painelResumo.id = "painelResumoAnaliticoPacotes";
+    painelResumo.className = "card";
+    painelResumo.style.cssText = "margin-bottom:16px;border-top:4px solid #2563eb;";
+    painelTab.insertBefore(painelResumo, cardTabela);
+  }
+
+  const recolhido = painelResumo.dataset.recolhido === "1";
+
+  const totalGeral = pacotesBase.length;
+  const mapaMotivos = new Map();
+  pacotesBase.forEach(p => {
+    const mot = normalizarMotivo(p.motivo);
+    if (!mapaMotivos.has(mot)) {
+      mapaMotivos.set(mot, { motivo: mot, total: 0, rev: 0, naoRev: 0, abertos: 0 });
+    }
+    const item = mapaMotivos.get(mot);
+    item.total++;
+    if (p.situacao === "Revertido") item.rev++;
+    else if (p.situacao === "Não Revertido") item.naoRev++;
+    else item.abertos++;
+  });
+
+  const listaMotivos = Array.from(mapaMotivos.values()).sort((a, b) => b.total - a.total);
+  const totRev = listaMotivos.reduce((s, x) => s + x.rev, 0);
+  const totNaoRev = listaMotivos.reduce((s, x) => s + x.naoRev, 0);
+  const totAbertos = listaMotivos.reduce((s, x) => s + x.abertos, 0);
+
+  const linhasMotivosHtml = listaMotivos.map(m => {
+    const perc = totalGeral > 0 ? ((m.total / totalGeral) * 100).toFixed(2).replace(".", ",") + "%" : "0,00%";
+    const badgeRev = m.rev > 0 ? '<span class="pill-num pill-ok">' + m.rev + '</span>' : '<span class="text-muted">0</span>';
+    const badgeNaoRev = m.naoRev > 0 ? '<span class="pill-num pill-bad">' + m.naoRev + '</span>' : '<span class="text-muted">0</span>';
+    return '<tr>' +
+      '<td><strong>' + escaparHtml(m.motivo) + '</strong></td>' +
+      '<td style="text-align:center;"><strong>' + m.total + '</strong></td>' +
+      '<td style="text-align:right;color:#475569;">' + perc + '</td>' +
+      '<td style="text-align:center;">' + badgeRev + '</td>' +
+      '<td style="text-align:center;">' + badgeNaoRev + '</td>' +
+      '<td style="text-align:center;color:#475569;">' + m.abertos + '</td>' +
+    '</tr>';
+  }).join("") || '<tr><td colspan="6" class="text-muted">Nenhum insucesso registrado neste filtro.</td></tr>';
+
+  const rodapeMotivosHtml = listaMotivos.length > 0
+    ? '<tr style="background:#f1f5f9;font-weight:700;border-top:2px solid #cbd5e1;">' +
+        '<td>Total Geral</td>' +
+        '<td style="text-align:center;">' + totalGeral + '</td>' +
+        '<td style="text-align:right;">100,00%</td>' +
+        '<td style="text-align:center;color:#16a34a;">' + totRev + '</td>' +
+        '<td style="text-align:center;color:#dc2626;">' + totNaoRev + '</td>' +
+        '<td style="text-align:center;">' + totAbertos + '</td>' +
+      '</tr>'
+    : "";
+
+  const pacsNaoRev = pacotesBase.filter(p => p.situacao === "Não Revertido");
+  const mapaObs = new Map();
+  pacsNaoRev.forEach(p => {
+    const obsTexto = obterObservacaoNaoRevertidoPacote(p);
+    const chave = obsTexto.toLowerCase().replace(/\s+/g, " ").trim();
+    if (!mapaObs.has(chave)) {
+      mapaObs.set(chave, {
+        texto: obsTexto,
+        qtd: 0,
+        motivos: new Set(),
+        transportadoras: new Set(),
+        rotas: new Set()
+      });
+    }
+    const g = mapaObs.get(chave);
+    g.qtd++;
+    g.motivos.add(normalizarMotivo(p.motivo));
+    if (p.transportadora) g.transportadoras.add(p.transportadora);
+    if (p.rota) g.rotas.add(p.rota);
+  });
+
+  const listaObs = Array.from(mapaObs.values()).sort((a, b) => b.qtd - a.qtd);
+  const totalNaoRevObs = pacsNaoRev.length;
+
+  const linhasObsHtml = listaObs.map(o => {
+    const perc = totalNaoRevObs > 0 ? ((o.qtd / totalNaoRevObs) * 100).toFixed(1).replace(".", ",") + "%" : "0,0%";
+    const metaTags = [
+      Array.from(o.motivos).join(", "),
+      Array.from(o.transportadoras).join(", "),
+      Array.from(o.rotas).slice(0, 4).join(", ") + (o.rotas.size > 4 ? " +" + (o.rotas.size - 4) : "")
+    ].filter(Boolean).join(" • ");
+
+    return '<tr>' +
+      '<td>' +
+        '<div style="font-weight:600;color:#1e293b;line-height:1.35;">' + escaparHtml(o.texto) + '</div>' +
+        '<div style="font-size:11px;color:#64748b;margin-top:2px;">' + escaparHtml(metaTags) + '</div>' +
+      '</td>' +
+      '<td style="text-align:center;"><span class="pill-num pill-bad">' + o.qtd + '</span></td>' +
+      '<td style="text-align:right;color:#475569;font-weight:600;">' + perc + '</td>' +
+    '</tr>';
+  }).join("") || '<tr><td colspan="3" class="text-muted">Nenhum pacote Não Revertido neste filtro.</td></tr>';
+
+  const rodapeObsHtml = listaObs.length > 0
+    ? '<tr style="background:#f1f5f9;font-weight:700;border-top:2px solid #cbd5e1;">' +
+        '<td>Total Não Revertidos</td>' +
+        '<td style="text-align:center;color:#dc2626;">' + totalNaoRevObs + '</td>' +
+        '<td style="text-align:right;">100,0%</td>' +
+      '</tr>'
+    : "";
+
+  painelResumo.innerHTML =
+    '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;' + (recolhido ? '' : 'margin-bottom:14px;') + '">' +
+      '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
+        '<h3 style="margin:0;">RESUMO ANALÍTICO DE INSUCESSOS &amp; JUSTIFICATIVAS</h3>' +
+        '<span class="status-pill st-tratativa">Total: ' + totalGeral + '</span>' +
+        '<span class="status-pill st-revertido">Revertidos: ' + totRev + '</span>' +
+        '<span class="status-pill st-naorevertido">Não Rev.: ' + totNaoRev + '</span>' +
+      '</div>' +
+      '<button type="button" id="btnToggleResumoAnaliticoPacotes" class="btn btn-light btn-sm">' +
+        (recolhido ? 'Mostrar Quadros' : 'Recolher Quadros') +
+      '</button>' +
+    '</div>' +
+    '<div id="corpoResumoAnaliticoPacotes" class="' + (recolhido ? 'hidden' : '') + '" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px;align-items:start;">' +
+      '<div style="border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;background:#fff;">' +
+        '<div style="background:#f8fafc;padding:8px 12px;border-bottom:1px solid #e2e8f0;font-size:12px;font-weight:700;color:#334155;">' +
+          '1. OCORRÊNCIAS POR MOTIVO (TOTAL vs. REVERSÃO)' +
+        '</div>' +
+        '<div style="max-height:340px;overflow-y:auto;">' +
+          '<table class="data-table" style="margin:0;font-size:12px;">' +
+            '<thead><tr>' +
+              '<th>Motivo</th><th style="text-align:center;">Total</th><th style="text-align:right;">%</th>' +
+              '<th style="text-align:center;">Rev.</th><th style="text-align:center;">Não Rev.</th><th style="text-align:center;">Abertos</th>' +
+            '</tr></thead>' +
+            '<tbody>' + linhasMotivosHtml + rodapeMotivosHtml + '</tbody>' +
+          '</table>' +
+        '</div>' +
+      '</div>' +
+      '<div style="border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;background:#fff;">' +
+        '<div style="background:#fef2f2;padding:8px 12px;border-bottom:1px solid #fecaca;font-size:12px;font-weight:700;color:#991b1b;">' +
+          '2. OBSERVAÇÕES DOS NÃO REVERTIDOS (' + totalNaoRevObs + ')' +
+        '</div>' +
+        '<div style="max-height:340px;overflow-y:auto;">' +
+          '<table class="data-table" style="margin:0;font-size:12px;">' +
+            '<thead><tr>' +
+              '<th>Observação / Justificativa</th><th style="text-align:center;">Qtd.</th><th style="text-align:right;">%</th>' +
+            '</tr></thead>' +
+            '<tbody>' + linhasObsHtml + rodapeObsHtml + '</tbody>' +
+          '</table>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+
+  const btnToggle = document.getElementById("btnToggleResumoAnaliticoPacotes");
+  if (btnToggle) {
+    btnToggle.onclick = () => {
+      painelResumo.dataset.recolhido = painelResumo.dataset.recolhido === "1" ? "0" : "1";
+      renderizarResumoAnaliticoPacotes(pacotesBase);
+    };
+  }
 }
 
 function atualizarBotaoAcaoMassa() {
@@ -1897,15 +2086,13 @@ document.getElementById("btnExportarExcel").addEventListener("click", () => {
 
 function montarSecaoMotivosReport(pacs) {
   const nl = String.fromCharCode(10);
-  const criticos = ["\u00c1rea inacess\u00edvel", "Pacote de outra \u00e1rea", "N\u00e3o visitado", "Faltante"];
   const mapa = {};
   pacs.forEach(p => {
     const m = normalizarMotivo(p.motivo);
-    if (!mapa[m]) mapa[m] = { total: 0, naoRev: 0, listaNaoRev: [] };
+    if (!mapa[m]) mapa[m] = { total: 0, naoRev: 0 };
     mapa[m].total++;
     if (p.situacao === "Não Revertido" || p.situacao === "N\u00e3o Revertido") {
       mapa[m].naoRev++;
-      mapa[m].listaNaoRev.push(p);
     }
   });
 
@@ -1913,19 +2100,7 @@ function montarSecaoMotivosReport(pacs) {
     .sort((a, b) => b[1].total - a[1].total)
     .map(([mot, d]) => "- " + mot + ": " + d.total + " (" + d.naoRev + " Nao Rev. | " + (d.total - d.naoRev) + " em tratativa)");
 
-  const blocosJust = [];
-  criticos.forEach(motCrit => {
-    const grupo = mapa[motCrit];
-    if (!grupo || !grupo.listaNaoRev.length) return;
-    blocosJust.push("*" + motCrit + " (" + grupo.listaNaoRev.length + " Nao Rev.):*");
-    grupo.listaNaoRev.forEach(p => {
-      const tr = state.tratativas.find(t => t.id_pacote === p.id_pacote && t.observacoes_detalhadas);
-      const obs = tr ? tr.observacoes_detalhadas.trim() : "Sem observacao registrada";
-      blocosJust.push("  - " + p.rota + " | " + p.id_pacote + " (" + p.transportadora + "): " + obs);
-    });
-  });
-
-  return { linhasResumo, blocosJust, nl };
+  return { linhasResumo, nl };
 }
 
 function gerarTextoReportHoraHora() {
@@ -1947,7 +2122,7 @@ function gerarTextoReportHoraHora() {
   const medStem = rStem.length ? Math.round(rStem.reduce((s, r) => s + r.stem_out_min, 0) / rStem.length) : 0;
   const fin = rotas.filter(r => r.situacao_operacional === "Finalizada");
   const finOk = fin.filter(r => (r.orh_min || 0) > 0 && r.orh_min < 520).length;
-  const { linhasResumo, blocosJust } = montarSecaoMotivosReport(pacs);
+  const { linhasResumo } = montarSecaoMotivosReport(pacs);
 
   const topFalhas = [...rotas].map(r => {
     const pR = pacs.filter(p => p.rota === r.rota);
@@ -1960,16 +2135,18 @@ function gerarTextoReportHoraHora() {
     .sort((a, b) => (b.falAtivasR - a.falAtivasR) || (b.pendentes - a.pendentes)).slice(0, 5)
     .map((r, i) => (i + 1) + ". " + r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + ") | Falhas: " + r.falAtivasR + " | Pend: " + r.pendentes);
 
-  const emRua = rotas.filter(r => r.situacao_operacional !== "Finalizada")
-    .sort((a, b) => (b.orh_min || 0) - (a.orh_min || 0))
-    .map((r, i) => {
+  const emRuaComFalha = rotas.filter(r => r.situacao_operacional !== "Finalizada")
+    .map(r => {
       const pR = pacs.filter(p => p.rota === r.rota);
       const revR = pR.filter(p => p.situacao === "Revertido").length;
       const pendR = pR.filter(p => p.situacao === "Pendente").length;
       const ativosR = pR.filter(p => p.situacao !== "Revertido" && p.situacao !== "Pendente").length;
       const falAtivasR = Math.max(Math.max(0, (Number(r.falhas) || 0) - revR - pendR), ativosR);
-      return (i + 1) + ". " + r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + ") | ORH: " + formatarMinutosHHMM(r.orh_min) + " | Pend: " + r.pendentes + " | Falhas: " + falAtivasR;
-    });
+      return { ...r, falAtivasR };
+    })
+    .filter(r => r.falAtivasR > 0)
+    .sort((a, b) => (b.falAtivasR - a.falAtivasR) || ((b.orh_min || 0) - (a.orh_min || 0)))
+    .map((r, i) => (i + 1) + ". " + r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + ") | ORH: " + formatarMinutosHHMM(r.orh_min) + " | Pend: " + r.pendentes + " | Falhas: " + r.falAtivasR);
 
   const nl = String.fromCharCode(10);
   const e = (cp) => String.fromCodePoint(cp);
@@ -1988,18 +2165,13 @@ function gerarTextoReportHoraHora() {
     "- Em tratativa: " + trat + " | Pendente (reentrega): " + m.pendentesPainel + " | Revers\u00e3o alinhada: " + alinh,
     "- Revertidos: *" + m.revertidos + "* | N\u00e3o Revertidos: *" + m.naoRevertidos + "*", "",
     e(0x1F4CB) + " *Motivos de Insucesso (Total vs. N\u00e3o Revertidos)*",
-    linhasResumo.length ? linhasResumo.join(nl) : "Nenhum insucesso registrado."
-  ];
-  if (blocosJust.length) {
-    out.push("", e(0x1F50E) + " *Justificativas - N\u00e3o Revertidos Cr\u00edticos*", blocosJust.join(nl));
-  }
-  out.push(
+    linhasResumo.length ? linhasResumo.join(nl) : "Nenhum insucesso registrado.",
     "", e(0x26A0) + " *Rotas para Aten\u00e7\u00e3o (Maior Falha de Entrega)*",
     topFalhas.length ? topFalhas.join(nl) : "Nenhuma rota com falha registrada.",
-    "", e(0x1F6A8) + " *Rotas em Andamento na Rua (" + emRua.length + ")*",
-    emRua.length ? emRua.join(nl) : "Todas as rotas finalizadas.",
+    "", e(0x1F6A8) + " *Rotas em Andamento com Falha (" + emRuaComFalha.length + ")*",
+    emRuaComFalha.length ? emRuaComFalha.join(nl) : "Nenhuma rota em andamento com falha.",
     "", "_Relat\u00f3rio gerado automaticamente pelo Painel SRJ15._"
-  );
+  ];
   return out.join(nl);
 }
 
