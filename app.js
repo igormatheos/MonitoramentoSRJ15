@@ -6,6 +6,7 @@ const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_
 const META_PAC_HORA = 5.0;
 const MINUTOS_INATIVIDADE = 30;
 const MAX_STEM_OUT_MIN = 90;
+const INTERVALO_AUTO_SYNC_MS = 60000;
 const STATUS_PACOTES_LISTA = [
   "Nova falha",
   "Aguardando retorno",
@@ -24,7 +25,10 @@ let cobrancaAtualModal = null;
 let sortTransp = { campo: "ds", direcao: "asc" };
 let filtroSituacoesMulti = new Set();
 let pacotesSelecionadosMassa = new Set();
+let rotasExpandidas = new Set();
 let ultimoResumoAnalitico = null;
+let isSyncingDados = false;
+let ultimaSincronizacaoTs = 0;
 
 window.name = "SRJ15_PAINEL";
 
@@ -36,6 +40,45 @@ function obterTransportadoraUsuario() {
   if (!currentProfile || isUsuarioAdmin()) return "";
   return normalizarTransportadora(currentProfile.transportadora_nome || "");
 }
+
+function temModalAberto() {
+  const modais = document.querySelectorAll(".modal-backdrop");
+  for (const m of modais) {
+    if (!m.classList.contains("hidden")) return true;
+  }
+  return false;
+}
+
+function atualizarIndicadorSyncPainel(statusTexto) {
+  let el = document.getElementById("badgeAutoSyncPainel");
+  if (!el) {
+    const ref = document.getElementById("userRoleBadge");
+    if (ref && ref.parentElement) {
+      el = document.createElement("span");
+      el.id = "badgeAutoSyncPainel";
+      el.style.cssText = "display:inline-flex;align-items:center;gap:5px;background:rgba(255,255,255,0.12);color:#e2e8f0;border:1px solid rgba(255,255,255,0.2);font-size:11px;padding:3px 9px;border-radius:999px;margin-left:8px;font-weight:600;white-space:nowrap;";
+      ref.insertAdjacentElement("afterend", el);
+    }
+  }
+  if (el) {
+    el.innerHTML = '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#22c55e;"></span> ' + statusTexto;
+  }
+}
+
+function iniciarAutoSyncPainel() {
+  if (syncIntervalId) clearInterval(syncIntervalId);
+  syncIntervalId = setInterval(async () => {
+    if (!currentProfile || document.hidden || temModalAberto() || isSyncingDados) return;
+    await carregarTodosDados();
+  }, INTERVALO_AUTO_SYNC_MS);
+}
+
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden || !currentProfile || temModalAberto() || isSyncingDados) return;
+  if (Date.now() - ultimaSincronizacaoTs >= 30000) {
+    await carregarTodosDados();
+  }
+});
 
 document.addEventListener("DOMContentLoaded", async () => {
   iniciarRelogio();
@@ -117,7 +160,7 @@ async function carregarSessaoUsuario(user) {
   }
 
   await carregarTodosDados();
-  if (isAdmin && syncIntervalId) clearInterval(syncIntervalId);
+  iniciarAutoSyncPainel();
 }
 
 document.getElementById("btnSair").addEventListener("click", async () => {
@@ -435,52 +478,66 @@ window.addEventListener("message", async (event) => {
 });
 
 async function carregarTodosDados() {
-  const isAdmin = isUsuarioAdmin();
-  const transpUser = obterTransportadoraUsuario();
+  if (isSyncingDados || !currentProfile) return;
+  isSyncingDados = true;
+  try {
+    const isAdmin = isUsuarioAdmin();
+    const transpUser = obterTransportadoraUsuario();
 
-  const qRotas = isAdmin
-    ? supabaseClient.from("rotas").select("*").order("falhas", { ascending: false })
-    : supabaseClient.from("rotas").select("*").eq("transportadora", transpUser).order("falhas", { ascending: false });
+    const qRotas = isAdmin
+      ? supabaseClient.from("rotas").select("*").order("falhas", { ascending: false })
+      : supabaseClient.from("rotas").select("*").eq("transportadora", transpUser).order("falhas", { ascending: false });
 
-  const qPacotes = isAdmin
-    ? supabaseClient.from("pacotes").select("*").order("atualizado_em", { ascending: false })
-    : supabaseClient.from("pacotes").select("*").eq("transportadora", transpUser).order("atualizado_em", { ascending: false });
+    const qPacotes = isAdmin
+      ? supabaseClient.from("pacotes").select("*").order("atualizado_em", { ascending: false })
+      : supabaseClient.from("pacotes").select("*").eq("transportadora", transpUser).order("atualizado_em", { ascending: false });
 
-  const qHist = isAdmin
-    ? supabaseClient.from("historico").select("*").order("data_hora", { ascending: false }).limit(1000)
-    : Promise.resolve({ data: [] });
+    const qHist = isAdmin
+      ? supabaseClient.from("historico").select("*").order("data_hora", { ascending: false }).limit(1000)
+      : Promise.resolve({ data: [] });
 
-  const qTrat = isAdmin
-    ? supabaseClient.from("tratativas").select("*").order("data_hora_registro", { ascending: false })
-    : supabaseClient.from("tratativas").select("*").eq("transportadora", transpUser).order("data_hora_registro", { ascending: false });
+    const qTrat = isAdmin
+      ? supabaseClient.from("tratativas").select("*").order("data_hora_registro", { ascending: false })
+      : supabaseClient.from("tratativas").select("*").eq("transportadora", transpUser).order("data_hora_registro", { ascending: false });
 
-  const qCobr = isAdmin
-    ? supabaseClient.from("cobrancas").select("*").order("data_hora", { ascending: false }).limit(100)
-    : Promise.resolve({ data: [] });
+    const qCobr = isAdmin
+      ? supabaseClient.from("cobrancas").select("*").order("data_hora", { ascending: false }).limit(100)
+      : Promise.resolve({ data: [] });
 
-  const qTransp = isAdmin
-    ? supabaseClient.from("transportadoras").select("*").order("nome")
-    : supabaseClient.from("transportadoras").select("*").eq("nome", transpUser);
+    const qTransp = isAdmin
+      ? supabaseClient.from("transportadoras").select("*").order("nome")
+      : supabaseClient.from("transportadoras").select("*").eq("nome", transpUser);
 
-  const [resRotas, resPacotes, resHist, resTrat, resCobr, resTransp, resParam] = await Promise.all([
-    qRotas,
-    qPacotes,
-    qHist,
-    qTrat,
-    qCobr,
-    qTransp,
-    supabaseClient.from("parametros").select("*")
-  ]);
+    const [resRotas, resPacotes, resHist, resTrat, resCobr, resTransp, resParam] = await Promise.all([
+      qRotas,
+      qPacotes,
+      qHist,
+      qTrat,
+      qCobr,
+      qTransp,
+      supabaseClient.from("parametros").select("*")
+    ]);
 
-  state.rotas = resRotas.data || [];
-  state.pacotes = resPacotes.data || [];
-  state.historico = resHist.data || [];
-  state.tratativas = resTrat.data || [];
-  state.cobrancas = resCobr.data || [];
-  state.transportadoras = resTransp.data || [];
-  (resParam.data || []).forEach(p => { state.parametros[p.chave] = p.valor; });
-  popularSelectsTransportadoras();
-  renderizarTudo();
+    state.rotas = resRotas.data || [];
+    state.pacotes = resPacotes.data || [];
+    state.historico = resHist.data || [];
+    state.tratativas = resTrat.data || [];
+    state.cobrancas = resCobr.data || [];
+    state.transportadoras = resTransp.data || [];
+    (resParam.data || []).forEach(p => { state.parametros[p.chave] = p.valor; });
+    popularSelectsTransportadoras();
+    renderizarTudo();
+
+    ultimaSincronizacaoTs = Date.now();
+    const horaFmt = new Date(ultimaSincronizacaoTs).toLocaleTimeString("pt-BR", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    });
+    atualizarIndicadorSyncPainel("Ao vivo • " + horaFmt);
+  } finally {
+    isSyncingDados = false;
+  }
 }
 
 function popularSelectsTransportadoras() {
@@ -1088,7 +1145,9 @@ function renderizarGridRotas(rotas, pacotes) {
       : '<table class="data-table" style="margin-top:8px; background:#fff;">' +
         '<thead><tr><th>ID Pacote</th><th>Motivo</th><th>Situacao</th><th>Acao</th></tr></thead>' +
         '<tbody>' + rowsP + '</tbody></table>';
-    return '<tr style="cursor:pointer;" onclick="toggleDetalhesRota(\'det_' + idx + '\')">' +
+    const rotaEsc = String(r.rota || "").replace(/'/g, "\\'");
+    const classeExp = rotasExpandidas.has(r.rota) ? "expand-row" : "expand-row hidden";
+    return '<tr style="cursor:pointer;" onclick="toggleDetalhesRota(\'det_' + idx + '\', \'' + rotaEsc + '\')">' +
       '<td><strong>' + r.rota + '</strong>' + amb + '</td><td>' + r.transportadora + '</td>' +
       '<td>' + (r.motorista || "-") + '</td><td>' + (r.placa || "-") + '</td>' +
       '<td class="text-green">' + entEfetR + '</td><td>' + r.pendentes + '</td>' +
@@ -1097,7 +1156,7 @@ function renderizarGridRotas(rotas, pacotes) {
       '<td class="td-pach"><strong style="color:' + pacHCor + ';">' + pacHTxt + '</strong></td>' +
       '<td>' + (totalR > 0 || r.ds_rota ? dsRotaVal + "%" : "-") + '</td><td>' + r.situacao_operacional + '</td>' +
       '<td onclick="event.stopPropagation()">' + cob + '</td></tr>' +
-      '<tr id="det_' + idx + '" class="expand-row hidden"><td colspan="12">' +
+      '<tr id="det_' + idx + '" class="' + classeExp + '"><td colspan="12">' +
       '<strong>Pacotes na rota ' + r.rota + ':</strong>' + sub + '</td></tr>';
   }).join("") || '<tr><td colspan="12" class="text-muted">Nenhuma rota.</td></tr>';
 }
@@ -1261,7 +1320,7 @@ function gerarCanvasResumoAnalitico(resumo) {
 
   const topY = headerH;
 
-  // --- QUADRO ESQUERDO ---
+  // QUADRO ESQUERDO
   const lx = pad;
   desenharRetanguloArredondado(ctx, lx, topY, leftW, leftCardH, 8);
   ctx.fillStyle = "#ffffff";
@@ -1382,7 +1441,7 @@ function gerarCanvasResumoAnalitico(resumo) {
     ctx.fillText(String(resumo.totAbertos), lx + 615, fMidY);
   }
 
-  // --- QUADRO DIREITO ---
+  // QUADRO DIREITO
   const rx = pad + leftW + gap;
   desenharRetanguloArredondado(ctx, rx, topY, rightW, rightCardH, 8);
   ctx.fillStyle = "#ffffff";
@@ -3360,7 +3419,15 @@ setInterval(() => {
   renderizarPainelAlertas();
 }, 15000);
 
-window.toggleDetalhesRota = (id) => document.getElementById(id)?.classList.toggle("hidden");
+window.toggleDetalhesRota = (id, rotaCodigo) => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.toggle("hidden");
+  if (rotaCodigo) {
+    if (el.classList.contains("hidden")) rotasExpandidas.delete(rotaCodigo);
+    else rotasExpandidas.add(rotaCodigo);
+  }
+};
 window.fecharModal = (id) => document.getElementById(id)?.classList.add("hidden");
 window.focarTransportadora = (nome) => {
   if (!isUsuarioAdmin()) return;
