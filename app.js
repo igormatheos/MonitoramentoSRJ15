@@ -910,17 +910,22 @@ function renderizarKPIs(rotas, pacotes) {
   document.getElementById("kpiTotalFalhas").innerText = m.falhasAtivas;
   document.getElementById("kpiNovasFalhasSub").innerText = novasFalhas + " novas • " + m.pendentesPainel + " pendentes";
 
-  // Limite máximo de insucessos para DS 98,60% (Total de pacotes x 0,014) no canto superior direito do card
-  const elFalhas = document.getElementById("kpiTotalFalhas");
-  const cardFalhas = elFalhas?.closest(".kpi-card");
+  // Limite máximo de insucessos para DS 98,60% (Total de pacotes x 0,014) abaixo do subtítulo do card
+  const subFalhasEl = document.getElementById("kpiNovasFalhasSub");
+  const cardFalhas = subFalhasEl?.closest(".kpi-card") || document.getElementById("kpiTotalFalhas")?.closest(".kpi-card");
   if (cardFalhas) {
-    cardFalhas.style.position = "relative";
+    let wrapLimite = document.getElementById("wrapLimiteInsucessos986");
     let badgeLimite = document.getElementById("badgeLimiteInsucessos986");
-    if (!badgeLimite) {
+    if (!wrapLimite) {
+      wrapLimite = document.createElement("div");
+      wrapLimite.id = "wrapLimiteInsucessos986";
+      wrapLimite.style.cssText = "margin-top:6px;";
       badgeLimite = document.createElement("span");
       badgeLimite.id = "badgeLimiteInsucessos986";
-      badgeLimite.style.cssText = "position:absolute;top:10px;right:12px;font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;line-height:1.2;letter-spacing:0.2px;";
-      cardFalhas.appendChild(badgeLimite);
+      badgeLimite.style.cssText = "display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;line-height:1.3;letter-spacing:0.2px;";
+      wrapLimite.appendChild(badgeLimite);
+      if (subFalhasEl) subFalhasEl.insertAdjacentElement("afterend", wrapLimite);
+      else cardFalhas.appendChild(wrapLimite);
     }
     const maxFalhas986 = m.baseCalc * 0.014;
     const maxFalhasFmt = maxFalhas986.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1112,7 +1117,7 @@ function calcularMetaOrh840(r) {
 
   const metaHora = restantes / (minRestantes / 60);
   const pacHAtual = calcularPacotesPorHora(r);
-  let cor = "#1d4ed8"; // Azul quando ainda vai sair / iniciando
+  let cor = "#1d4ed8";
   if (pacHAtual !== null) {
     cor = pacHAtual >= metaHora ? "#16a34a" : (metaHora >= 8.0 ? "#dc2626" : "#d97706");
   } else if (metaHora >= 8.0) {
