@@ -412,9 +412,12 @@ async function aplicarPacoteSyncLogistics(payload) {
       const idPac = String(item.id_pacote || "").trim();
       if (!idPac) continue;
       const transpNorm = normalizarTransportadora(item.transportadora || "");
-      const motivoLimpo = normalizarMotivo(item.motivo || "Motivo não informado");
+      const motivoBruto = (item.motivo || "").toString().trim();
+      const itemIsTransf = isMotivoTransferido(motivoBruto);
+      const motivoLimpo = itemIsTransf ? motivoBruto : normalizarMotivo(motivoBruto || "Motivo não informado");
+      const existente = mapEx[idPac];
 
-      if (!mapEx[idPac]) {
+      if (!existente) {
         novos.push({
           id_pacote: idPac,
           data_ocorrencia: dataAlvo,
@@ -426,17 +429,44 @@ async function aplicarPacoteSyncLogistics(payload) {
           transportadora: transpNorm,
           situacao: "Nova falha"
         });
+        if (!itemIsTransf) {
+          hist.push({
+            id_pacote: idPac,
+            rota: item.rota || "",
+            transportadora: transpNorm,
+            evento: "Nova falha identificada",
+            situacao_anterior: "-",
+            situacao_nova: "Nova falha",
+            funcionario_responsavel: "Robo Logistics",
+            observacoes: "Motivo: " + motivoLimpo
+          });
+          qtdNovos++;
+        }
+      } else if (!itemIsTransf && (isMotivoTransferido(existente.motivo) || existente.data_ocorrencia !== dataAlvo)) {
+        const eraTransf = isMotivoTransferido(existente.motivo);
+        await supabaseClient.from("pacotes").update({
+          data_ocorrencia: dataAlvo,
+          rota: item.rota || existente.rota || "",
+          motivo: motivoLimpo,
+          motorista: item.motorista || existente.motorista || "",
+          placa: item.placa || existente.placa || "",
+          transportadora: transpNorm || existente.transportadora,
+          situacao: "Nova falha",
+          atualizado_em: new Date().toISOString()
+        }).eq("id_pacote", idPac);
+
         hist.push({
           id_pacote: idPac,
-          rota: item.rota || "",
-          transportadora: transpNorm,
-          evento: "Nova falha identificada",
-          situacao_anterior: "-",
+          rota: item.rota || existente.rota || "",
+          transportadora: transpNorm || existente.transportadora,
+          evento: eraTransf ? "Falha apos transferencia (Robo)" : "Reincidencia de falha (Robo)",
+          situacao_anterior: eraTransf ? ("Transferred (" + (existente.rota || "-") + ")") : (existente.situacao + " (" + existente.data_ocorrencia + ")"),
           situacao_nova: "Nova falha",
           funcionario_responsavel: "Robo Logistics",
-          observacoes: "Motivo: " + motivoLimpo
+          observacoes: "Nova rota: " + (item.rota || "-") + " | Motivo: " + motivoLimpo
         });
-      } else if (mapEx[idPac].motivo === "Motivo não informado" && motivoLimpo !== "Motivo não informado") {
+        qtdNovos++;
+      } else if (!itemIsTransf && existente.motivo === "Motivo não informado" && motivoLimpo !== "Motivo não informado") {
         await supabaseClient.from("pacotes").update({ motivo: motivoLimpo }).eq("id_pacote", idPac);
       }
     }
@@ -444,8 +474,9 @@ async function aplicarPacoteSyncLogistics(payload) {
     if (novos.length > 0) {
       const { error: errP } = await supabaseClient.from("pacotes").upsert(novos, { onConflict: "id_pacote" });
       if (errP) return { ok: false, erro: errP.message };
+    }
+    if (hist.length > 0) {
       await supabaseClient.from("historico").insert(hist);
-      qtdNovos = novos.length;
     }
   }
 
@@ -2867,8 +2898,55 @@ window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
         alert("Informe o Motivo do Insucesso.");
         return;
       }
-      if (state.pacotes.some(p => p.id_pacote === idPacote)) {
-        alert("Este ID de pacote (" + idPacote + ") ja esta cadastrado no painel!");
+
+      const reativarPacoteExistente = async (existente) => {
+        const eraTransf = isMotivoTransferido(existente.motivo);
+        if (!eraTransf && existente.data_ocorrencia === dataAlvo) {
+          alert(
+            "Este ID de pacote (" + idPacote + ") ja esta lancado hoje na rota " +
+            (existente.rota || "-") + " (" + (existente.transportadora || "-") +
+            ") com situacao '" + existente.situacao + "'!"
+          );
+          return false;
+        }
+
+        const { error: errUpd } = await supabaseClient.from("pacotes").update({
+          data_ocorrencia: dataAlvo,
+          rota,
+          ordem: "-",
+          motivo,
+          motorista,
+          placa,
+          transportadora,
+          situacao: "Nova falha",
+          atualizado_em: new Date().toISOString()
+        }).eq("id_pacote", idPacote);
+
+        if (errUpd) {
+          alert("Erro ao atualizar pacote: " + errUpd.message);
+          return false;
+        }
+
+        await supabaseClient.from("historico").insert({
+          id_pacote: idPacote,
+          rota,
+          transportadora,
+          evento: eraTransf ? "Falha apos transferencia (Manual)" : "Reincidencia incluida manualmente",
+          situacao_anterior: eraTransf ? ("Transferred (" + (existente.rota || "-") + ")") : (existente.situacao + " (" + existente.data_ocorrencia + ")"),
+          situacao_nova: "Nova falha",
+          funcionario_responsavel: currentProfile.nome_completo,
+          observacoes: "Nova rota: " + rota + " | Motivo: " + motivo
+        });
+
+        fecharModal("modalIncluirPacote");
+        await carregarTodosDados();
+        alert((eraTransf ? "Pacote transferido (" : "Pacote reincidente (") + idPacote + ") reativado com sucesso na rota " + rota + "!");
+        return true;
+      };
+
+      const existente = state.pacotes.find(p => p.id_pacote === idPacote);
+      if (existente) {
+        await reativarPacoteExistente(existente);
         return;
       }
 
@@ -2884,6 +2962,13 @@ window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
         situacao: "Nova falha"
       });
       if (error) {
+        if (error.code === "23505") {
+          const { data: regBanco } = await supabaseClient.from("pacotes").select("*").eq("id_pacote", idPacote).single();
+          if (regBanco) {
+            await reativarPacoteExistente(regBanco);
+            return;
+          }
+        }
         alert("Erro ao salvar pacote: " + error.message);
         return;
       }
