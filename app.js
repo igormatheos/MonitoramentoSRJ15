@@ -24,6 +24,7 @@ let cobrancaAtualModal = null;
 let sortTransp = { campo: "ds", direcao: "asc" };
 let filtroSituacoesMulti = new Set();
 let pacotesSelecionadosMassa = new Set();
+let ultimoResumoAnalitico = null;
 
 window.name = "SRJ15_PAINEL";
 
@@ -1124,6 +1125,433 @@ function obterObservacaoNaoRevertidoPacote(p) {
   return obs || "Sem observação registrada";
 }
 
+function desenharRetanguloArredondado(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  if (typeof ctx.roundRect === "function") {
+    ctx.roundRect(x, y, w, h, r);
+  } else {
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+  }
+  ctx.closePath();
+}
+
+function quebrarTextoCanvas(ctx, texto, maxWidth) {
+  const palavras = String(texto || "").split(/\s+/);
+  const linhas = [];
+  let atual = "";
+  for (const p of palavras) {
+    const teste = atual ? (atual + " " + p) : p;
+    if (ctx.measureText(teste).width <= maxWidth) {
+      atual = teste;
+    } else {
+      if (atual) linhas.push(atual);
+      if (ctx.measureText(p).width > maxWidth) {
+        let pedaco = "";
+        for (const ch of p) {
+          if (ctx.measureText(pedaco + ch).width <= maxWidth) pedaco += ch;
+          else { linhas.push(pedaco); pedaco = ch; }
+        }
+        atual = pedaco;
+      } else {
+        atual = p;
+      }
+    }
+  }
+  if (atual) linhas.push(atual);
+  return linhas.length ? linhas : [""];
+}
+
+function desenharPillCanvas(ctx, texto, x, y, bg, fg) {
+  ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif";
+  const padX = 10;
+  const h = 24;
+  const w = Math.ceil(ctx.measureText(texto).width + padX * 2);
+  desenharRetanguloArredondado(ctx, x, y, w, h, 12);
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.fillStyle = fg;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(texto, x + w / 2, y + h / 2 + 0.5);
+  return w;
+}
+
+function gerarCanvasResumoAnalitico(resumo) {
+  const fontFam = "system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif";
+  const measureCanvas = document.createElement("canvas");
+  const mCtx = measureCanvas.getContext("2d");
+
+  const pad = 26;
+  const gap = 22;
+  const leftW = 650;
+  const rightW = 716;
+  const totalW = pad + leftW + gap + rightW + pad;
+  const headerH = 74;
+  const cardHeadH = 38;
+  const colHeadH = 32;
+  const footerH = 40;
+
+  const leftRowH = 38;
+  const qtdLinhasLeft = Math.max(1, resumo.listaMotivos.length);
+  const leftCardH = cardHeadH + colHeadH + qtdLinhasLeft * leftRowH + (resumo.listaMotivos.length > 0 ? footerH : 0);
+
+  const rightObsMaxW = 530;
+  const obsLayout = resumo.listaObs.map(o => {
+    mCtx.font = "600 13px " + fontFam;
+    const linhasTxt = quebrarTextoCanvas(mCtx, o.texto, rightObsMaxW);
+    mCtx.font = "400 11px " + fontFam;
+    const linhasMeta = o.metaTags ? quebrarTextoCanvas(mCtx, o.metaTags, rightObsMaxW) : [];
+    const h = Math.max(46, 11 + linhasTxt.length * 18 + (linhasMeta.length ? (3 + linhasMeta.length * 15) : 0) + 11);
+    return { ...o, linhasTxt, linhasMeta, h };
+  });
+
+  const bodyRightH = obsLayout.length > 0
+    ? obsLayout.reduce((acc, r) => acc + r.h, 0) + footerH
+    : 46;
+  const rightCardH = cardHeadH + colHeadH + bodyRightH;
+
+  const totalH = headerH + Math.max(leftCardH, rightCardH) + pad;
+  const scale = 2;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = totalW * scale;
+  canvas.height = totalH * scale;
+
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, totalW, totalH);
+
+  ctx.fillStyle = "#2563eb";
+  ctx.fillRect(0, 0, totalW, 5);
+
+  ctx.font = "800 18px " + fontFam;
+  ctx.fillStyle = "#0f172a";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  const titulo = "RESUMO ANALÍTICO DE INSUCESSOS & JUSTIFICATIVAS";
+  ctx.fillText(titulo, pad, 38);
+
+  let pillX = pad + ctx.measureText(titulo).width + 16;
+  pillX += desenharPillCanvas(ctx, "Total: " + resumo.totalGeral, pillX, 26, "#dbeafe", "#1e40af") + 8;
+  pillX += desenharPillCanvas(ctx, "Revertidos: " + resumo.totRev, pillX, 26, "#dcfce7", "#166534") + 8;
+  desenharPillCanvas(ctx, "Não Rev.: " + resumo.totNaoRev, pillX, 26, "#fee2e2", "#991b1b");
+
+  const dataF = document.getElementById("filtroData")?.value || obterDataHojeISO();
+  const dataBR = dataF.split("-").reverse().join("/");
+  const transpAtual = isUsuarioAdmin()
+    ? (document.getElementById("filtroTransportadora")?.value || "Todas as transportadoras")
+    : obterTransportadoraUsuario();
+  const cicloAtual = document.getElementById("filtroCiclo")?.value || "Todos os ciclos";
+  const horaAtual = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+
+  ctx.font = "600 12px " + fontFam;
+  ctx.fillStyle = "#475569";
+  ctx.textAlign = "right";
+  ctx.fillText(dataBR + " • " + transpAtual + " • " + cicloAtual + " (" + horaAtual + ")", totalW - pad, 38);
+
+  const topY = headerH;
+
+  // --- QUADRO ESQUERDO ---
+  const lx = pad;
+  desenharRetanguloArredondado(ctx, lx, topY, leftW, leftCardH, 8);
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.fillRect(lx + 1, topY + 1, leftW - 2, cardHeadH - 1);
+  ctx.beginPath();
+  ctx.moveTo(lx, topY + cardHeadH);
+  ctx.lineTo(lx + leftW, topY + cardHeadH);
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.stroke();
+
+  ctx.font = "700 12px " + fontFam;
+  ctx.fillStyle = "#334155";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText("1. OCORRÊNCIAS POR MOTIVO (TOTAL vs. REVERSÃO)", lx + 14, topY + cardHeadH / 2);
+
+  const lColY = topY + cardHeadH;
+  ctx.fillStyle = "#f1f5f9";
+  ctx.fillRect(lx + 1, lColY, leftW - 2, colHeadH);
+  ctx.beginPath();
+  ctx.moveTo(lx, lColY + colHeadH);
+  ctx.lineTo(lx + leftW, lColY + colHeadH);
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.stroke();
+
+  ctx.font = "700 11px " + fontFam;
+  ctx.fillStyle = "#64748b";
+  ctx.textAlign = "left";
+  ctx.fillText("MOTIVO", lx + 14, lColY + colHeadH / 2);
+  ctx.textAlign = "center";
+  ctx.fillText("TOTAL", lx + 315, lColY + colHeadH / 2);
+  ctx.textAlign = "right";
+  ctx.fillText("%", lx + 405, lColY + colHeadH / 2);
+  ctx.textAlign = "center";
+  ctx.fillText("REV.", lx + 470, lColY + colHeadH / 2);
+  ctx.fillText("NÃO REV.", lx + 545, lColY + colHeadH / 2);
+  ctx.fillText("ABERTOS", lx + 615, lColY + colHeadH / 2);
+
+  let curLY = lColY + colHeadH;
+  if (resumo.listaMotivos.length === 0) {
+    ctx.font = "400 12px " + fontFam;
+    ctx.fillStyle = "#64748b";
+    ctx.textAlign = "left";
+    ctx.fillText("Nenhum insucesso registrado neste filtro.", lx + 14, curLY + leftRowH / 2);
+    curLY += leftRowH;
+  } else {
+    resumo.listaMotivos.forEach((m, i) => {
+      if (i % 2 === 1) {
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(lx + 1, curLY, leftW - 2, leftRowH);
+      }
+      ctx.beginPath();
+      ctx.moveTo(lx, curLY + leftRowH);
+      ctx.lineTo(lx + leftW, curLY + leftRowH);
+      ctx.strokeStyle = "#f1f5f9";
+      ctx.stroke();
+
+      const midY = curLY + leftRowH / 2;
+      const perc = resumo.totalGeral > 0 ? ((m.total / resumo.totalGeral) * 100).toFixed(2).replace(".", ",") + "%" : "0,00%";
+
+      ctx.font = "700 13px " + fontFam;
+      ctx.fillStyle = "#1e293b";
+      ctx.textAlign = "left";
+      ctx.fillText(m.motivo, lx + 14, midY);
+
+      ctx.textAlign = "center";
+      ctx.fillText(String(m.total), lx + 315, midY);
+
+      ctx.font = "400 13px " + fontFam;
+      ctx.fillStyle = "#475569";
+      ctx.textAlign = "right";
+      ctx.fillText(perc, lx + 405, midY);
+
+      ctx.font = "700 13px " + fontFam;
+      ctx.fillStyle = m.rev > 0 ? "#16a34a" : "#94a3b8";
+      ctx.textAlign = "center";
+      ctx.fillText(String(m.rev), lx + 470, midY);
+
+      ctx.fillStyle = m.naoRev > 0 ? "#dc2626" : "#94a3b8";
+      ctx.fillText(String(m.naoRev), lx + 545, midY);
+
+      ctx.font = "400 13px " + fontFam;
+      ctx.fillStyle = "#475569";
+      ctx.fillText(String(m.abertos), lx + 615, midY);
+
+      curLY += leftRowH;
+    });
+
+    ctx.fillStyle = "#f1f5f9";
+    ctx.fillRect(lx + 1, curLY, leftW - 2, footerH - 1);
+    ctx.beginPath();
+    ctx.moveTo(lx, curLY);
+    ctx.lineTo(lx + leftW, curLY);
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.stroke();
+
+    const fMidY = curLY + footerH / 2;
+    ctx.font = "800 13px " + fontFam;
+    ctx.fillStyle = "#0f172a";
+    ctx.textAlign = "left";
+    ctx.fillText("Total Geral", lx + 14, fMidY);
+    ctx.textAlign = "center";
+    ctx.fillText(String(resumo.totalGeral), lx + 315, fMidY);
+    ctx.textAlign = "right";
+    ctx.fillText("100,00%", lx + 405, fMidY);
+    ctx.fillStyle = "#16a34a";
+    ctx.textAlign = "center";
+    ctx.fillText(String(resumo.totRev), lx + 470, fMidY);
+    ctx.fillStyle = "#dc2626";
+    ctx.fillText(String(resumo.totNaoRev), lx + 545, fMidY);
+    ctx.fillStyle = "#0f172a";
+    ctx.fillText(String(resumo.totAbertos), lx + 615, fMidY);
+  }
+
+  // --- QUADRO DIREITO ---
+  const rx = pad + leftW + gap;
+  desenharRetanguloArredondado(ctx, rx, topY, rightW, rightCardH, 8);
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = "#fef2f2";
+  ctx.fillRect(rx + 1, topY + 1, rightW - 2, cardHeadH - 1);
+  ctx.beginPath();
+  ctx.moveTo(rx, topY + cardHeadH);
+  ctx.lineTo(rx + rightW, topY + cardHeadH);
+  ctx.strokeStyle = "#fecaca";
+  ctx.stroke();
+
+  ctx.font = "700 12px " + fontFam;
+  ctx.fillStyle = "#991b1b";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText("2. OBSERVAÇÕES DOS NÃO REVERTIDOS (" + resumo.totalNaoRevObs + ")", rx + 14, topY + cardHeadH / 2);
+
+  const rColY = topY + cardHeadH;
+  ctx.fillStyle = "#f1f5f9";
+  ctx.fillRect(rx + 1, rColY, rightW - 2, colHeadH);
+  ctx.beginPath();
+  ctx.moveTo(rx, rColY + colHeadH);
+  ctx.lineTo(rx + rightW, rColY + colHeadH);
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.stroke();
+
+  ctx.font = "700 11px " + fontFam;
+  ctx.fillStyle = "#64748b";
+  ctx.textAlign = "left";
+  ctx.fillText("OBSERVAÇÃO / JUSTIFICATIVA", rx + 14, rColY + colHeadH / 2);
+  ctx.textAlign = "center";
+  ctx.fillText("QTD.", rx + 585, rColY + colHeadH / 2);
+  ctx.textAlign = "right";
+  ctx.fillText("%", rx + rightW - 16, rColY + colHeadH / 2);
+
+  let curRY = rColY + colHeadH;
+  if (obsLayout.length === 0) {
+    ctx.font = "400 12px " + fontFam;
+    ctx.fillStyle = "#64748b";
+    ctx.textAlign = "left";
+    ctx.fillText("Nenhum pacote Não Revertido neste filtro.", rx + 14, curRY + 23);
+    curRY += 46;
+  } else {
+    obsLayout.forEach((o, i) => {
+      if (i % 2 === 1) {
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(rx + 1, curRY, rightW - 2, o.h);
+      }
+      ctx.beginPath();
+      ctx.moveTo(rx, curRY + o.h);
+      ctx.lineTo(rx + rightW, curRY + o.h);
+      ctx.strokeStyle = "#f1f5f9";
+      ctx.stroke();
+
+      let textY = curRY + 18;
+      ctx.font = "600 13px " + fontFam;
+      ctx.fillStyle = "#1e293b";
+      ctx.textAlign = "left";
+      o.linhasTxt.forEach(ln => {
+        ctx.fillText(ln, rx + 14, textY);
+        textY += 18;
+      });
+
+      if (o.linhasMeta.length > 0) {
+        textY += 2;
+        ctx.font = "400 11px " + fontFam;
+        ctx.fillStyle = "#64748b";
+        o.linhasMeta.forEach(ln => {
+          ctx.fillText(ln, rx + 14, textY);
+          textY += 15;
+        });
+      }
+
+      const midY = curRY + o.h / 2;
+      const perc = resumo.totalNaoRevObs > 0 ? ((o.qtd / resumo.totalNaoRevObs) * 100).toFixed(1).replace(".", ",") + "%" : "0,0%";
+
+      ctx.font = "700 13px " + fontFam;
+      ctx.fillStyle = "#dc2626";
+      ctx.textAlign = "center";
+      ctx.fillText(String(o.qtd), rx + 585, midY);
+
+      ctx.font = "600 13px " + fontFam;
+      ctx.fillStyle = "#475569";
+      ctx.textAlign = "right";
+      ctx.fillText(perc, rx + rightW - 16, midY);
+
+      curRY += o.h;
+    });
+
+    ctx.fillStyle = "#f1f5f9";
+    ctx.fillRect(rx + 1, curRY, rightW - 2, footerH - 1);
+    ctx.beginPath();
+    ctx.moveTo(rx, curRY);
+    ctx.lineTo(rx + rightW, curRY);
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.stroke();
+
+    const fMidY = curRY + footerH / 2;
+    ctx.font = "800 13px " + fontFam;
+    ctx.fillStyle = "#0f172a";
+    ctx.textAlign = "left";
+    ctx.fillText("Total Não Revertidos", rx + 14, fMidY);
+    ctx.fillStyle = "#dc2626";
+    ctx.textAlign = "center";
+    ctx.fillText(String(resumo.totalNaoRevObs), rx + 585, fMidY);
+    ctx.fillStyle = "#0f172a";
+    ctx.textAlign = "right";
+    ctx.fillText("100,0%", rx + rightW - 16, fMidY);
+  }
+
+  return canvas;
+}
+
+window.copiarPrintResumoAnalitico = async () => {
+  if (!ultimoResumoAnalitico) return;
+  const btn = document.getElementById("btnCopiarPrintResumo");
+  const txtOrig = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = "Gerando print...";
+  }
+
+  try {
+    const canvas = gerarCanvasResumoAnalitico(ultimoResumoAnalitico);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("Nao foi possivel gerar a imagem.");
+
+    if (navigator.clipboard && window.ClipboardItem) {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      if (btn) {
+        btn.innerHTML = "✓ Print Copiado! (Cole no Zap)";
+        btn.style.background = "#15803d";
+        setTimeout(() => {
+          btn.innerHTML = txtOrig;
+          btn.style.background = "";
+          btn.disabled = false;
+        }, 3500);
+        return;
+      }
+    } else {
+      throw new Error("Clipboard de imagem indisponivel neste navegador.");
+    }
+  } catch (err) {
+    try {
+      const canvas = gerarCanvasResumoAnalitico(ultimoResumoAnalitico);
+      const url = canvas.toDataURL("image/png");
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "Resumo_Insucessos_SRJ15_" + (document.getElementById("filtroData")?.value || obterDataHojeISO()) + ".png";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      alert("O navegador bloqueou a copia direta da imagem, entao baixamos o print PNG automaticamente para voce anexar no WhatsApp!");
+    } catch (_) {
+      alert("Erro ao gerar print: " + err.message);
+    }
+  } finally {
+    if (btn && btn.disabled && btn.innerHTML === "Gerando print...") {
+      btn.disabled = false;
+      btn.innerHTML = txtOrig;
+    }
+  }
+};
+
 function renderizarResumoAnaliticoPacotes(pacotesBase) {
   const tabela = document.getElementById("tabelaPacotes");
   if (!tabela) return;
@@ -1212,21 +1640,33 @@ function renderizarResumoAnaliticoPacotes(pacotesBase) {
     if (p.rota) g.rotas.add(p.rota);
   });
 
-  const listaObs = Array.from(mapaObs.values()).sort((a, b) => b.qtd - a.qtd);
-  const totalNaoRevObs = pacsNaoRev.length;
-
-  const linhasObsHtml = listaObs.map(o => {
-    const perc = totalNaoRevObs > 0 ? ((o.qtd / totalNaoRevObs) * 100).toFixed(1).replace(".", ",") + "%" : "0,0%";
+  const listaObs = Array.from(mapaObs.values()).sort((a, b) => b.qtd - a.qtd).map(o => {
     const metaTags = [
       Array.from(o.motivos).join(", "),
       Array.from(o.transportadoras).join(", "),
       Array.from(o.rotas).slice(0, 4).join(", ") + (o.rotas.size > 4 ? " +" + (o.rotas.size - 4) : "")
     ].filter(Boolean).join(" • ");
+    return { texto: o.texto, qtd: o.qtd, metaTags };
+  });
+  const totalNaoRevObs = pacsNaoRev.length;
+
+  ultimoResumoAnalitico = {
+    totalGeral,
+    totRev,
+    totNaoRev,
+    totAbertos,
+    listaMotivos,
+    listaObs,
+    totalNaoRevObs
+  };
+
+  const linhasObsHtml = listaObs.map(o => {
+    const perc = totalNaoRevObs > 0 ? ((o.qtd / totalNaoRevObs) * 100).toFixed(1).replace(".", ",") + "%" : "0,0%";
 
     return '<tr>' +
       '<td>' +
         '<div style="font-weight:600;color:#1e293b;line-height:1.35;">' + escaparHtml(o.texto) + '</div>' +
-        '<div style="font-size:11px;color:#64748b;margin-top:2px;">' + escaparHtml(metaTags) + '</div>' +
+        '<div style="font-size:11px;color:#64748b;margin-top:2px;">' + escaparHtml(o.metaTags) + '</div>' +
       '</td>' +
       '<td style="text-align:center;"><span class="pill-num pill-bad">' + o.qtd + '</span></td>' +
       '<td style="text-align:right;color:#475569;font-weight:600;">' + perc + '</td>' +
@@ -1249,9 +1689,12 @@ function renderizarResumoAnaliticoPacotes(pacotesBase) {
         '<span class="status-pill st-revertido">Revertidos: ' + totRev + '</span>' +
         '<span class="status-pill st-naorevertido">Não Rev.: ' + totNaoRev + '</span>' +
       '</div>' +
-      '<button type="button" id="btnToggleResumoAnaliticoPacotes" class="btn btn-light btn-sm">' +
-        (recolhido ? 'Mostrar Quadros' : 'Recolher Quadros') +
-      '</button>' +
+      '<div style="display:flex;align-items:center;gap:8px;">' +
+        '<button type="button" id="btnCopiarPrintResumo" class="btn btn-green btn-sm">📸 Copiar Print (WhatsApp)</button>' +
+        '<button type="button" id="btnToggleResumoAnaliticoPacotes" class="btn btn-light btn-sm">' +
+          (recolhido ? 'Mostrar Quadros' : 'Recolher Quadros') +
+        '</button>' +
+      '</div>' +
     '</div>' +
     '<div id="corpoResumoAnaliticoPacotes" class="' + (recolhido ? 'hidden' : '') + '" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px;align-items:start;">' +
       '<div style="border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;background:#fff;">' +
@@ -1282,6 +1725,11 @@ function renderizarResumoAnaliticoPacotes(pacotesBase) {
         '</div>' +
       '</div>' +
     '</div>';
+
+  const btnPrint = document.getElementById("btnCopiarPrintResumo");
+  if (btnPrint) {
+    btnPrint.onclick = window.copiarPrintResumoAnalitico;
+  }
 
   const btnToggle = document.getElementById("btnToggleResumoAnaliticoPacotes");
   if (btnToggle) {
