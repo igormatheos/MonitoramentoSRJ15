@@ -2062,20 +2062,51 @@ function renderizarTabelaPacotes(pacotes) {
   atualizarBotaoAcaoMassa();
 }
 
+function calcularResumoRotaParaMensagem(infoRota, pacsDiaRota) {
+  if (!infoRota || !infoRota.rota) {
+    return { ds: "-", entregues: "-", pendentes: "-" };
+  }
+  const revDiaRota = pacsDiaRota.filter(p => p.situacao === "Revertido").length;
+  const pendDiaRota = pacsDiaRota.filter(p => p.situacao === "Pendente").length;
+  const ativosDiaRota = pacsDiaRota.filter(p => p.situacao !== "Revertido" && p.situacao !== "Pendente").length;
+
+  const totalR = Number(infoRota.total_pacotes) || 0;
+  const entR = Number(infoRota.entregues) || 0;
+  const falhasNaoAbsorvidasR = Math.max(0, (Number(infoRota.falhas) || 0) - ativosDiaRota - pendDiaRota);
+  const revPendSyncR = Math.min(revDiaRota, falhasNaoAbsorvidasR);
+  const entEfetR = totalR > 0 ? Math.min(totalR, entR + revPendSyncR) : (entR + revPendSyncR);
+  const dsRotaVal = totalR > 0 ? Number(((entEfetR / totalR) * 100).toFixed(2)) : (Number(infoRota.ds_rota) || 0);
+
+  return {
+    ds: (totalR > 0 || infoRota.ds_rota) ? (String(dsRotaVal).replace(".", ",") + "%") : "-",
+    entregues: entEfetR,
+    pendentes: infoRota.pendentes ?? "-"
+  };
+}
+
 function agruparPacotesPorRota(rotas, listaPacotes) {
+  const dataAlvo = document.getElementById("filtroData")?.value || obterDataHojeISO();
   const grupos = new Map();
   listaPacotes.forEach(p => {
     const chave = p.rota + "__" + p.transportadora;
     if (!grupos.has(chave)) {
-      const infoRota = rotas.find(r => r.rota === p.rota) || {};
+      const infoRota = rotas.find(r => r.rota === p.rota && (!dataAlvo || r.data_leitura === dataAlvo))
+        || rotas.find(r => r.rota === p.rota)
+        || {};
+      const pacsDiaRota = state.pacotes.filter(x =>
+        x.rota === p.rota &&
+        (!dataAlvo || x.data_ocorrencia === dataAlvo) &&
+        !isMotivoTransferido(x.motivo)
+      );
+      const resumoR = calcularResumoRotaParaMensagem(infoRota, pacsDiaRota);
       grupos.set(chave, {
         rota: p.rota,
         transportadora: p.transportadora,
         motorista: p.motorista || infoRota.motorista || "-",
         placa: p.placa || infoRota.placa || "-",
-        ds: infoRota.ds_rota ? infoRota.ds_rota + "%" : "-",
-        entregues: infoRota.entregues ?? "-",
-        pendentes: infoRota.pendentes ?? "-",
+        ds: resumoR.ds,
+        entregues: resumoR.entregues,
+        pendentes: resumoR.pendentes,
         pacotes: []
       });
     }
@@ -2099,19 +2130,26 @@ function montarMensagemWhatsapp(g, tituloExtra) {
 
 window.copiarLembreteAguardando = async (rota, transportadora) => {
   if (!isUsuarioAdmin()) return;
-  const pacs = state.pacotes.filter(p =>
-    p.rota === rota && p.transportadora === transportadora &&
+  const dataAlvo = document.getElementById("filtroData")?.value || obterDataHojeISO();
+  const pacsDiaRota = state.pacotes.filter(p =>
+    p.rota === rota &&
+    p.transportadora === transportadora &&
+    (!dataAlvo || p.data_ocorrencia === dataAlvo) &&
+    !isMotivoTransferido(p.motivo)
+  );
+  const pacs = pacsDiaRota.filter(p =>
     p.situacao !== "Nova falha" && !["Revertido", "Não Revertido", "Pendente"].includes(p.situacao)
   );
   if (pacs.length === 0) return;
-  const infoRota = state.rotas.find(r => r.rota === rota) || {};
+  const infoRota = state.rotas.find(r => r.rota === rota && (!dataAlvo || r.data_leitura === dataAlvo)) || {};
+  const resumoR = calcularResumoRotaParaMensagem(infoRota, pacsDiaRota);
   const g = {
     rota, transportadora,
     motorista: pacs[0]?.motorista || infoRota.motorista || "-",
     placa: pacs[0]?.placa || infoRota.placa || "-",
-    ds: infoRota.ds_rota ? infoRota.ds_rota + "%" : "-",
-    entregues: infoRota.entregues ?? "-",
-    pendentes: infoRota.pendentes ?? "-",
+    ds: resumoR.ds,
+    entregues: resumoR.entregues,
+    pendentes: resumoR.pendentes,
     pacotes: pacs
   };
   await navigator.clipboard.writeText(montarMensagemWhatsapp(g, "REFORCO DE COBRANCA"));
@@ -2199,24 +2237,27 @@ window.verTextoCobranca = (id) => {
 
 window.abrirModalCobrancaRota = (rota, transportadora, modo) => {
   if (!isUsuarioAdmin()) return;
-  const pacsNovos = state.pacotes.filter(p =>
-    p.rota === rota && p.transportadora === transportadora && p.situacao === "Nova falha"
+  const dataAlvo = document.getElementById("filtroData")?.value || obterDataHojeISO();
+  const pacsDiaRota = state.pacotes.filter(p =>
+    p.rota === rota &&
+    p.transportadora === transportadora &&
+    (!dataAlvo || p.data_ocorrencia === dataAlvo) &&
+    !isMotivoTransferido(p.motivo)
   );
-  const pacsAbertos = state.pacotes.filter(p =>
-    p.rota === rota && p.transportadora === transportadora &&
-    !["Revertido", "Não Revertido", "Pendente"].includes(p.situacao)
-  );
+  const pacsNovos = pacsDiaRota.filter(p => p.situacao === "Nova falha");
+  const pacsAbertos = pacsDiaRota.filter(p => !["Revertido", "Não Revertido", "Pendente"].includes(p.situacao));
   const pacs = (modo === "Nova falha" || pacsNovos.length > 0) ? pacsNovos : pacsAbertos;
 
-  const infoRota = state.rotas.find(r => r.rota === rota) || {};
+  const infoRota = state.rotas.find(r => r.rota === rota && (!dataAlvo || r.data_leitura === dataAlvo)) || {};
+  const resumoR = calcularResumoRotaParaMensagem(infoRota, pacsDiaRota);
   cobrancaAtualModal = {
     rota,
     transportadora,
     motorista: pacs[0]?.motorista || infoRota.motorista || "-",
     placa: pacs[0]?.placa || infoRota.placa || "-",
-    ds: infoRota.ds_rota ? infoRota.ds_rota + "%" : "-",
-    entregues: infoRota.entregues ?? "-",
-    pendentes: infoRota.pendentes ?? "-",
+    ds: resumoR.ds,
+    entregues: resumoR.entregues,
+    pendentes: resumoR.pendentes,
     pacotes: pacs
   };
   document.getElementById("wppModalTitle").innerText = "Cobranca - " + transportadora + " (" + rota + " • " + pacs.length + " pacote(s))";
