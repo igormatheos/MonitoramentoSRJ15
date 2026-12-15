@@ -1127,17 +1127,22 @@ function obterObservacaoNaoRevertidoPacote(p) {
 function renderizarResumoAnaliticoPacotes(pacotesBase) {
   const tabela = document.getElementById("tabelaPacotes");
   if (!tabela) return;
-  const painelTab = tabela.closest(".tab-panel");
-  const cardTabela = tabela.closest(".card");
-  if (!painelTab || !cardTabela) return;
+
+  const containerAlvo = tabela.closest(".tab-panel") || tabela.parentElement;
+  if (!containerAlvo) return;
+
+  let pontoInsercao = tabela;
+  while (pontoInsercao.parentElement && pontoInsercao.parentElement !== containerAlvo) {
+    pontoInsercao = pontoInsercao.parentElement;
+  }
 
   let painelResumo = document.getElementById("painelResumoAnaliticoPacotes");
   if (!painelResumo) {
     painelResumo = document.createElement("div");
     painelResumo.id = "painelResumoAnaliticoPacotes";
     painelResumo.className = "card";
-    painelResumo.style.cssText = "margin-bottom:16px;border-top:4px solid #2563eb;";
-    painelTab.insertBefore(painelResumo, cardTabela);
+    painelResumo.style.cssText = "background:#fff;border-radius:12px;padding:16px 18px;box-shadow:0 2px 8px rgba(15,23,42,0.06);margin-bottom:16px;border-top:4px solid #2563eb;";
+    containerAlvo.insertBefore(painelResumo, pontoInsercao);
   }
 
   const recolhido = painelResumo.dataset.recolhido === "1";
@@ -2089,16 +2094,21 @@ function montarSecaoMotivosReport(pacs) {
   const mapa = {};
   pacs.forEach(p => {
     const m = normalizarMotivo(p.motivo);
-    if (!mapa[m]) mapa[m] = { total: 0, naoRev: 0 };
+    if (!mapa[m]) mapa[m] = { total: 0, rev: 0, naoRev: 0 };
     mapa[m].total++;
-    if (p.situacao === "Não Revertido" || p.situacao === "N\u00e3o Revertido") {
+    if (p.situacao === "Revertido") {
+      mapa[m].rev++;
+    } else if (p.situacao === "Não Revertido" || p.situacao === "N\u00e3o Revertido") {
       mapa[m].naoRev++;
     }
   });
 
   const linhasResumo = Object.entries(mapa)
     .sort((a, b) => b[1].total - a[1].total)
-    .map(([mot, d]) => "- " + mot + ": " + d.total + " (" + d.naoRev + " Nao Rev. | " + (d.total - d.naoRev) + " em tratativa)");
+    .map(([mot, d]) => {
+      const abertos = Math.max(0, d.total - d.rev - d.naoRev);
+      return "- " + mot + ": " + d.total + " (" + d.rev + " Rev. | " + d.naoRev + " Não Rev. | " + abertos + " em tratativa)";
+    });
 
   return { linhasResumo, nl };
 }
@@ -2164,7 +2174,7 @@ function gerarTextoReportHoraHora() {
     "- Nova falha: " + novas + " | Aguardando retorno: " + aguard,
     "- Em tratativa: " + trat + " | Pendente (reentrega): " + m.pendentesPainel + " | Revers\u00e3o alinhada: " + alinh,
     "- Revertidos: *" + m.revertidos + "* | N\u00e3o Revertidos: *" + m.naoRevertidos + "*", "",
-    e(0x1F4CB) + " *Motivos de Insucesso (Total vs. N\u00e3o Revertidos)*",
+    e(0x1F4CB) + " *Motivos de Insucesso (Reversão vs. Tratativa)*",
     linhasResumo.length ? linhasResumo.join(nl) : "Nenhum insucesso registrado.",
     "", e(0x26A0) + " *Rotas para Aten\u00e7\u00e3o (Maior Falha de Entrega)*",
     topFalhas.length ? topFalhas.join(nl) : "Nenhuma rota com falha registrada.",
