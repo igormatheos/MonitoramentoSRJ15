@@ -1157,14 +1157,22 @@ function calcularMetaOrh840(r) {
 
 function contarPacotesDaRota(r, pacsDia, rotasSet) {
   const diretos = pacsDia.filter(p => p.rota === r.rota);
-  if (diretos.length > 0) return diretos;
-  if (r.is_ambulancia || String(r.rota || "").startsWith("AMB_")) {
-    return pacsDia.filter(p =>
-      !rotasSet.has(p.rota) &&
-      ((r.placa && p.placa === r.placa) || (r.motorista && p.motorista === r.motorista))
-    );
+  if (!(r.is_ambulancia || String(r.rota || "").startsWith("AMB_"))) {
+    return diretos;
   }
-  return [];
+  const placaR = String(r.placa || "").trim().toUpperCase();
+  const motR = String(r.motorista || "").trim().toLowerCase();
+  const vinculadosAmb = pacsDia.filter(p => {
+    if (p.rota === r.rota || rotasSet.has(p.rota)) return false;
+    const placaP = String(p.placa || "").trim().toUpperCase();
+    const motP = String(p.motorista || "").trim().toLowerCase();
+    return (placaR && placaP && placaR === placaP) || (motR && motP && motR === motP);
+  });
+  if (vinculadosAmb.length === 0) return diretos;
+  const mapa = new Map();
+  diretos.forEach(p => mapa.set(p.id_pacote, p));
+  vinculadosAmb.forEach(p => mapa.set(p.id_pacote, p));
+  return Array.from(mapa.values());
 }
 
 function obterDivergenciasRotas(rotas) {
@@ -2383,7 +2391,6 @@ window.abrirModalTratativa = (idPacote) => {
 
   const form = document.getElementById("formTratativa");
 
-  // Bloco exclusivo Gestão Admin: transferir pacote para outro motorista / rota / placa
   let grpTransf = document.getElementById("grupoTransferirMotoristaAdmin");
   if (!grpTransf) {
     grpTransf = document.createElement("div");
@@ -3368,10 +3375,12 @@ window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
 
   const dataAlvo = document.getElementById("filtroData")?.value || obterDataHojeISO();
   const rotasDia = state.rotas.filter(r => r.data_leitura === dataAlvo);
+  const pacsDia = state.pacotes.filter(p => p.data_ocorrencia === dataAlvo && !isMotivoTransferido(p.motivo));
+  const rotasDiaSet = new Set(rotasDia.map(r => r.rota));
   const sel = document.getElementById("incRotaSelect");
 
   const opcoes = rotasDia.map(r => {
-    const pacsR = state.pacotes.filter(p => p.data_ocorrencia === dataAlvo && p.rota === r.rota);
+    const pacsR = contarPacotesDaRota(r, pacsDia, rotasDiaSet);
     const revR = pacsR.filter(p => p.situacao === "Revertido").length;
     const pendR = pacsR.filter(p => p.situacao === "Pendente").length;
     const ativosR = pacsR.filter(p => p.situacao !== "Revertido" && p.situacao !== "Pendente").length;
