@@ -17,6 +17,25 @@ const STATUS_PACOTES_LISTA = [
   "Revertido",
   "Não Revertido"
 ];
+const MOTIVOS_INSUCESSO_PADRAO = [
+  "Não visitado",
+  "Comprador ausente",
+  "Recusado pelo comprador",
+  "Comércio fechado",
+  "Faltam dados do endereço",
+  "Endereço incorreto",
+  "Área inacessível",
+  "Pacote de outra área",
+  "Palavra-chave incorreta",
+  "Faltante",
+  "Pacote avariado",
+  "Comprador mudou-se",
+  "Fraude",
+  "Tentativa de roubo",
+  "Aguardando Boletim de Ocorrência",
+  "Sinistro",
+  "Acidente"
+];
 
 let currentUser = null;
 let currentProfile = null;
@@ -749,6 +768,10 @@ function normalizarMotivo(raw) {
   if (k.includes("faltam dados") || k.includes("endereço incorreto") || k.includes("endereco incorreto")) return "Endereço incorreto";
   if (k.includes("perdido") || k === "faltante") return "Faltante";
   if (k.includes("damaged") || k.includes("avariado")) return "Pacote avariado";
+  if (k.includes("tentativa de roubo") || k.includes("roubo")) return "Tentativa de roubo";
+  if (k.includes("boletim de ocorrência") || k.includes("boletim de ocorrencia") || k === "b.o" || k === "bo") return "Aguardando Boletim de Ocorrência";
+  if (k.includes("sinistro")) return "Sinistro";
+  if (k.includes("acidente")) return "Acidente";
   if (k.includes("blocked") || k.includes("fraude")) return "Fraude";
   return raw.toString().trim();
 }
@@ -910,7 +933,6 @@ function renderizarKPIs(rotas, pacotes) {
   document.getElementById("kpiTotalFalhas").innerText = m.falhasAtivas;
   document.getElementById("kpiNovasFalhasSub").innerText = novasFalhas + " novas • " + m.pendentesPainel + " pendentes";
 
-  // Limite máximo de insucessos para DS 98,60% (Total de pacotes x 0,014) abaixo do subtítulo do card
   const subFalhasEl = document.getElementById("kpiNovasFalhasSub");
   const cardFalhas = subFalhasEl?.closest(".kpi-card") || document.getElementById("kpiTotalFalhas")?.closest(".kpi-card");
   if (cardFalhas) {
@@ -2335,7 +2357,8 @@ function atualizarObrigatoriedadeObsIndividual(sit) {
 window.abrirModalTratativa = (idPacote) => {
   const p = state.pacotes.find(item => item.id_pacote === idPacote);
   if (!p) return;
-  if (!isUsuarioAdmin() && p.transportadora !== obterTransportadoraUsuario()) return;
+  const isAdmin = isUsuarioAdmin();
+  if (!isAdmin && p.transportadora !== obterTransportadoraUsuario()) return;
 
   const selSit = document.getElementById("tratNovaSituacao");
   garantirOpcaoPendenteSelect(selSit);
@@ -2346,12 +2369,103 @@ window.abrirModalTratativa = (idPacote) => {
   document.getElementById("tratSituacaoAnterior").value = p.situacao;
   document.getElementById("tratPacoteResumo").innerHTML =
     "<strong>Pacote:</strong> " + p.id_pacote + " | <strong>Rota:</strong> " + p.rota +
+    "<br><strong>Motorista:</strong> " + (p.motorista || "-") + " | <strong>Placa:</strong> " + (p.placa || "-") +
     "<br><strong>Transportadora:</strong> " + p.transportadora +
     " | <strong>Situacao:</strong> " + p.situacao;
   document.getElementById("tratObservacoes").value = "";
-  selSit.value = "Em tratativa";
-  document.getElementById("grupoJustificativaNaoRev").classList.add("hidden");
-  atualizarObrigatoriedadeObsIndividual("Em tratativa");
+
+  const statusInicial = (p.situacao && p.situacao !== "Nova falha" && Array.from(selSit.options).some(o => o.value === p.situacao))
+    ? p.situacao
+    : "Em tratativa";
+  selSit.value = statusInicial;
+  document.getElementById("grupoJustificativaNaoRev").classList.toggle("hidden", statusInicial !== "Não Revertido");
+  atualizarObrigatoriedadeObsIndividual(statusInicial);
+
+  const form = document.getElementById("formTratativa");
+
+  // Bloco exclusivo Gestão Admin: transferir pacote para outro motorista / rota / placa
+  let grpTransf = document.getElementById("grupoTransferirMotoristaAdmin");
+  if (!grpTransf) {
+    grpTransf = document.createElement("div");
+    grpTransf.id = "grupoTransferirMotoristaAdmin";
+    grpTransf.style.cssText = "background:#eff6ff;border:1px solid #93c5fd;border-radius:8px;padding:10px;margin-bottom:10px;";
+    grpTransf.innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+        '<span style="font-size:12px;font-weight:700;color:#1e40af;">🔄 Passar pacote para outro motorista / rota?</span>' +
+        '<button type="button" id="btnToggleTransferenciaAdmin" class="btn btn-light btn-sm" style="font-size:11px;padding:4px 8px;border:1px solid #93c5fd;">Alterar Motorista/Rota</button>' +
+      '</div>' +
+      '<div id="boxCamposTransferenciaAdmin" class="hidden" style="margin-top:10px;display:flex;flex-direction:column;gap:8px;border-top:1px dashed #93c5fd;padding-top:8px;">' +
+        '<div>' +
+          '<label style="font-size:11px;font-weight:700;color:#1e3a8a;">Puxar dados de uma rota do dia (opcional)</label>' +
+          '<select id="tratSelectRotaNova" class="form-control" style="font-size:12px;padding:6px 8px;"></select>' +
+        '</div>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">' +
+          '<div>' +
+            '<label style="font-size:11px;font-weight:700;color:#1e3a8a;">Nova Rota *</label>' +
+            '<input id="tratEditRota" type="text" class="form-control" style="font-size:12px;padding:6px 8px;text-transform:uppercase;">' +
+          '</div>' +
+          '<div>' +
+            '<label style="font-size:11px;font-weight:700;color:#1e3a8a;">Nova Placa</label>' +
+            '<input id="tratEditPlaca" type="text" class="form-control" style="font-size:12px;padding:6px 8px;text-transform:uppercase;">' +
+          '</div>' +
+        '</div>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">' +
+          '<div>' +
+            '<label style="font-size:11px;font-weight:700;color:#1e3a8a;">Novo Motorista *</label>' +
+            '<input id="tratEditMotorista" type="text" class="form-control" style="font-size:12px;padding:6px 8px;">' +
+          '</div>' +
+          '<div>' +
+            '<label style="font-size:11px;font-weight:700;color:#1e3a8a;">Transportadora</label>' +
+            '<input id="tratEditTransp" type="text" class="form-control" style="font-size:12px;padding:6px 8px;">' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    form.insertBefore(grpTransf, form.querySelector(".form-group"));
+
+    document.getElementById("btnToggleTransferenciaAdmin").addEventListener("click", () => {
+      const box = document.getElementById("boxCamposTransferenciaAdmin");
+      const abrindo = box.classList.contains("hidden");
+      box.classList.toggle("hidden", !abrindo);
+      document.getElementById("btnToggleTransferenciaAdmin").textContent = abrindo ? "Fechar" : "Alterar Motorista/Rota";
+    });
+
+    document.getElementById("tratSelectRotaNova").addEventListener("change", (e) => {
+      const rCod = e.target.value;
+      if (!rCod) return;
+      const dtPac = p.data_ocorrencia || document.getElementById("filtroData")?.value || obterDataHojeISO();
+      const rObj = state.rotas.find(x => x.rota === rCod && x.data_leitura === dtPac) || state.rotas.find(x => x.rota === rCod);
+      if (rObj) {
+        document.getElementById("tratEditRota").value = rObj.rota || "";
+        document.getElementById("tratEditPlaca").value = rObj.placa || "";
+        document.getElementById("tratEditMotorista").value = rObj.motorista || "";
+        document.getElementById("tratEditTransp").value = rObj.transportadora || "";
+      }
+    });
+  }
+
+  grpTransf.classList.toggle("hidden", !isAdmin);
+  const boxTransf = document.getElementById("boxCamposTransferenciaAdmin");
+  if (boxTransf) boxTransf.classList.add("hidden");
+  const btnToggleTransf = document.getElementById("btnToggleTransferenciaAdmin");
+  if (btnToggleTransf) btnToggleTransf.textContent = "Alterar Motorista/Rota";
+
+  if (isAdmin) {
+    const dtPac = p.data_ocorrencia || document.getElementById("filtroData")?.value || obterDataHojeISO();
+    const rotasDoDia = state.rotas.filter(r => r.data_leitura === dtPac);
+    const selRotaNova = document.getElementById("tratSelectRotaNova");
+    selRotaNova.innerHTML =
+      '<option value="">-- Selecione para preencher ou edite os campos abaixo --</option>' +
+      rotasDoDia.map(r =>
+        '<option value="' + escaparHtml(r.rota) + '">' +
+          escaparHtml(r.rota + " - " + (r.motorista || "-") + " (" + (r.placa || "-") + " | " + r.transportadora + ")") +
+        '</option>'
+      ).join("");
+
+    document.getElementById("tratEditRota").value = p.rota || "";
+    document.getElementById("tratEditPlaca").value = p.placa || "";
+    document.getElementById("tratEditMotorista").value = p.motorista || "";
+    document.getElementById("tratEditTransp").value = p.transportadora || "";
+  }
 
   let grp = document.getElementById("grupoMotivoReal");
   if (!grp) {
@@ -2359,11 +2473,10 @@ window.abrirModalTratativa = (idPacote) => {
     grp.id = "grupoMotivoReal";
     grp.className = "form-group";
     grp.style.cssText = "background:#fef3c7;border:1px solid #f59e0b;padding:10px;border-radius:8px;margin-bottom:10px;";
-    const opts = ["Não visitado", "Comércio fechado", "Comprador ausente", "Área inacessível", "Comprador mudou-se", "Recusado pelo comprador", "Pacote de outra área", "Palavra-chave incorreta", "Endereço incorreto", "Faltante", "Pacote avariado", "Fraude"]
+    const opts = MOTIVOS_INSUCESSO_PADRAO
       .map(m => '<option value="' + m + '">' + m + '</option>').join("");
     grp.innerHTML = '<label style="color:#92400e;font-weight:700;">Motivo Real (Obrigatório para Motivo não informado)</label>' +
       '<select id="tratMotivoReal" class="form-control"><option value="">-- Selecione o motivo real --</option>' + opts + '</select>';
-    const form = document.getElementById("formTratativa");
     form.insertBefore(grp, form.querySelector(".form-group"));
   }
   grp.classList.toggle("hidden", normalizarMotivo(p.motivo) !== "Motivo não informado");
@@ -2379,6 +2492,9 @@ document.getElementById("tratNovaSituacao").addEventListener("change", (e) => {
 
 document.getElementById("formTratativa").addEventListener("submit", async (e) => {
   e.preventDefault();
+  const idPacote = document.getElementById("tratPacoteId").value;
+  const pacOrig = state.pacotes.find(item => item.id_pacote === idPacote) || {};
+
   const grp = document.getElementById("grupoMotivoReal");
   if (grp && !grp.classList.contains("hidden")) {
     const novoMot = document.getElementById("tratMotivoReal").value;
@@ -2386,16 +2502,44 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
       alert("Selecione o Motivo Real do insucesso antes de salvar!");
       return;
     }
-    const { error: errMot } = await supabaseClient.from("pacotes").update({ motivo: novoMot }).eq("id_pacote", document.getElementById("tratPacoteId").value);
+    const { error: errMot } = await supabaseClient.from("pacotes").update({ motivo: novoMot }).eq("id_pacote", idPacote);
     if (errMot) {
       alert("Erro ao atualizar motivo: " + errMot.message);
       return;
     }
   }
 
-  const idPacote = document.getElementById("tratPacoteId").value;
-  const rota = document.getElementById("tratRota").value;
-  const transp = document.getElementById("tratTransp").value;
+  const isAdmin = isUsuarioAdmin();
+  let rotaFinal = document.getElementById("tratRota").value;
+  let transpFinal = document.getElementById("tratTransp").value;
+  let motoristaFinal = pacOrig.motorista || "";
+  let placaFinal = pacOrig.placa || "";
+  let houveTransferenciaDriver = false;
+
+  if (isAdmin && document.getElementById("tratEditRota")) {
+    const rotaEdit = document.getElementById("tratEditRota").value.trim().toUpperCase();
+    const placaEdit = document.getElementById("tratEditPlaca").value.trim().toUpperCase();
+    const motoristaEdit = document.getElementById("tratEditMotorista").value.trim();
+    const transpEdit = normalizarTransportadora(document.getElementById("tratEditTransp").value.trim());
+
+    if (rotaEdit && rotaEdit !== (pacOrig.rota || "").trim().toUpperCase()) {
+      rotaFinal = rotaEdit;
+      houveTransferenciaDriver = true;
+    }
+    if (motoristaEdit !== (pacOrig.motorista || "").trim()) {
+      motoristaFinal = motoristaEdit;
+      houveTransferenciaDriver = true;
+    }
+    if (placaEdit !== (pacOrig.placa || "").trim().toUpperCase()) {
+      placaFinal = placaEdit;
+      houveTransferenciaDriver = true;
+    }
+    if (transpEdit && transpEdit !== "Nao identificada" && transpEdit !== (pacOrig.transportadora || "").trim()) {
+      transpFinal = transpEdit;
+      houveTransferenciaDriver = true;
+    }
+  }
+
   const sitAnterior = document.getElementById("tratSituacaoAnterior").value;
   const sitSolicitada = document.getElementById("tratNovaSituacao").value;
   const observacoes = document.getElementById("tratObservacoes").value.trim();
@@ -2407,25 +2551,44 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
     return;
   }
 
-  const obsRegistro = observacoes || ("Status atualizado para " + sitSolicitada);
-  const isAdmin = isUsuarioAdmin();
+  const tagTransfObs = houveTransferenciaDriver
+    ? " [Transferido: " + (pacOrig.rota || "-") + " / " + (pacOrig.motorista || "-") + " (" + (pacOrig.placa || "-") + ") -> " + rotaFinal + " / " + (motoristaFinal || "-") + " (" + (placaFinal || "-") + ")]"
+    : "";
+  const obsBase = observacoes || (houveTransferenciaDriver ? "Motorista/rota atualizado pela gestao" : ("Status atualizado para " + sitSolicitada));
+  const obsRegistro = obsBase + tagTransfObs;
 
   let sitFinal = sitAnterior;
+  const camposUpdatePacote = { atualizado_em: new Date().toISOString() };
+  let precisaUpdatePacote = false;
+
   if (!isNaoRev || isAdmin) {
     sitFinal = sitSolicitada;
+    camposUpdatePacote.situacao = sitFinal;
+    precisaUpdatePacote = true;
+  }
+
+  if (houveTransferenciaDriver) {
+    camposUpdatePacote.rota = rotaFinal;
+    camposUpdatePacote.motorista = motoristaFinal;
+    camposUpdatePacote.placa = placaFinal;
+    camposUpdatePacote.transportadora = transpFinal;
+    precisaUpdatePacote = true;
+  }
+
+  if (precisaUpdatePacote) {
     const { error: errPac } = await supabaseClient.from("pacotes")
-      .update({ situacao: sitFinal, atualizado_em: new Date().toISOString() })
+      .update(camposUpdatePacote)
       .eq("id_pacote", idPacote);
     if (errPac) {
-      alert("Erro ao atualizar status do pacote: " + errPac.message);
+      alert("Erro ao atualizar pacote: " + errPac.message);
       return;
     }
   }
 
   const { error: errTrat } = await supabaseClient.from("tratativas").insert({
     id_pacote: idPacote,
-    rota,
-    transportadora: transp,
+    rota: rotaFinal,
+    transportadora: transpFinal,
     situacao_solicitada: sitSolicitada,
     motivo_nao_reversao: justificativa,
     observacoes_detalhadas: obsRegistro,
@@ -2440,11 +2603,15 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
     return;
   }
 
+  const eventoHist = isNaoRev && !isAdmin
+    ? "Solicitacao Nao Revertido"
+    : (houveTransferenciaDriver ? "Transferencia de motorista/rota" : "Atualizacao tratativa");
+
   await supabaseClient.from("historico").insert({
     id_pacote: idPacote,
-    rota,
-    transportadora: transp,
-    evento: isNaoRev && !isAdmin ? "Solicitacao Nao Revertido" : "Atualizacao tratativa",
+    rota: rotaFinal,
+    transportadora: transpFinal,
+    evento: eventoHist,
     situacao_anterior: sitAnterior,
     situacao_nova: isNaoRev && !isAdmin ? sitAnterior + " (Aguardando aprovacao)" : sitFinal,
     funcionario_responsavel: currentProfile.nome_completo,
@@ -2453,9 +2620,11 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
   });
   fecharModal("modalTratativa");
   await carregarTodosDados();
-  alert(isNaoRev && !isAdmin
-    ? "Solicitacao de Nao Revertido enviada para aprovacao da Gestao SRJ15!"
-    : "Tratativa registrada!");
+  alert(
+    isNaoRev && !isAdmin
+      ? "Solicitacao de Nao Revertido enviada para aprovacao da Gestao SRJ15!"
+      : (houveTransferenciaDriver ? "Pacote transferido para " + (motoristaFinal || rotaFinal) + " e tratativa salva!" : "Tratativa registrada!")
+  );
 });
 
 function abrirModalTratativaMassa() {
@@ -2510,7 +2679,7 @@ function abrirModalTratativaMassa() {
       '</div>';
     document.body.appendChild(modal);
 
-    const optsMot = ["Não visitado", "Comércio fechado", "Comprador ausente", "Área inacessível", "Comprador mudou-se", "Recusado pelo comprador", "Pacote de outra área", "Palavra-chave incorreta", "Endereço incorreto", "Faltante", "Pacote avariado", "Fraude"]
+    const optsMot = MOTIVOS_INSUCESSO_PADRAO
       .map(m => '<option value="' + m + '">' + m + '</option>').join("");
     document.getElementById("massaMotivoReal").innerHTML = '<option value="">-- Selecione o motivo real --</option>' + optsMot;
 
@@ -3186,14 +3355,8 @@ window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
   }
 
   const selMot = document.getElementById("incMotivoSelect");
-  const padroes = [
-    "Não visitado", "Comprador ausente", "Recusado pelo comprador", "Comércio fechado",
-    "Faltam dados do endereço", "Endereço incorreto", "Área inacessível",
-    "Pacote de outra área", "Palavra-chave incorreta", "Faltante",
-    "Pacote avariado", "Comprador mudou-se", "Fraude"
-  ];
   const dinamicos = (state.pacotes || []).map(p => String(p.motivo || "").trim()).filter(m => m && !isMotivoTransferido(m));
-  const todosMotivos = Array.from(new Set([...padroes, ...dinamicos]));
+  const todosMotivos = Array.from(new Set([...MOTIVOS_INSUCESSO_PADRAO, ...dinamicos]));
   selMot.innerHTML =
     todosMotivos.map(m => '<option value="' + m.replace(/"/g, "&quot;") + '">' + m + '</option>').join("") +
     '<option id="optMotivoCustom" value="__OUTRO__">Outro motivo (digitar)...</option>';
@@ -3234,7 +3397,7 @@ window.fecharDiaGerarPlanilha = async () => {
 
   const dt = document.getElementById("filtroData")?.value || obterDataHojeISO();
   const rotasDia = state.rotas.filter(r => r.data_leitura === dt);
-  const pacsDia = state.pacotes.filter(p => p.data_ocorrencia === dt);
+  const pacsDia = state.pacotes.filter(p => p.data_ocorrencia === dt && !isMotivoTransferido(p.motivo));
 
   if (rotasDia.length === 0 && pacsDia.length === 0) {
     alert("Nao ha dados na data " + dt + " para fechar.");
