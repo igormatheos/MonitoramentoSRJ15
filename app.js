@@ -46,7 +46,11 @@ let realtimeDebounceTimer = null;
 let syncPendenteAposModal = false;
 let cobrancaAtualModal = null;
 let sortTransp = { campo: "ds", direcao: "asc" };
+let sortRotas = { campo: "fal", direcao: "desc" };
+let sortPacotes = { campo: "atualizado", direcao: "desc" };
 let filtroSituacoesMulti = new Set();
+let filtroMotivosMulti = new Set();
+let listaMotivosFiltroCache = "";
 let pacotesSelecionadosMassa = new Set();
 let rotasExpandidas = new Set();
 let ultimoResumoAnalitico = null;
@@ -343,7 +347,9 @@ function extrairRotasDoTextoLogistics(texto, dataAlvo) {
 
     const linhaResumo = blocoLinhas.find(l => l.includes("pendente") && l.includes("bem-sucedido")) || blocoTexto;
     const pend = extrairNumeroAntesDe(linhaResumo, "pendente");
-    const fal = extrairNumeroAntesDe(linhaResumo, "com falha");
+    const fal = linhaResumo.toLowerCase().includes("com falha")
+      ? extrairNumeroAntesDe(linhaResumo, "com falha")
+      : extrairNumeroAntesDe(linhaResumo, "falha");
     const ent = extrairNumeroAntesDe(linhaResumo, "bem-sucedido");
     const total = pend + fal + ent;
     const ds = total > 0 ? Number(((ent / total) * 100).toFixed(2)) : 0;
@@ -749,6 +755,132 @@ function atualizarLabelFiltroSitMulti() {
   }
 }
 
+function inicializarMultiFiltroMotivo() {
+  const selSit = document.getElementById("filtroSituacao");
+  if (!selSit || document.getElementById("grupoFiltroMotivo")) return;
+
+  const grupoSit = selSit.parentElement;
+  if (!grupoSit || !grupoSit.parentElement) return;
+
+  const paiFiltros = grupoSit.parentElement;
+  if (getComputedStyle(paiFiltros).display === "flex") {
+    paiFiltros.style.flexWrap = "wrap";
+  }
+
+  const grupoMot = document.createElement("div");
+  grupoMot.id = "grupoFiltroMotivo";
+  grupoMot.className = grupoSit.className;
+  grupoMot.style.minWidth = "175px";
+
+  const lblSit = grupoSit.querySelector("label");
+  const lblMot = document.createElement("label");
+  if (lblSit && lblSit.className) lblMot.className = lblSit.className;
+  lblMot.textContent = "Motivo Insucesso";
+  lblMot.setAttribute("for", "btnToggleFiltroMotMulti");
+  grupoMot.appendChild(lblMot);
+
+  const wrap = document.createElement("div");
+  wrap.id = "multiFiltroMotivoWrap";
+  wrap.style.cssText = "position:relative;width:100%;";
+  wrap.innerHTML =
+    '<button type="button" id="btnToggleFiltroMotMulti" style="width:100%;text-align:left;padding:8px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:13px;color:#1e293b;display:flex;justify-content:space-between;align-items:center;cursor:pointer;min-height:38px;">' +
+      '<span id="lblFiltroMotMulti" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Todos os motivos</span>' +
+      '<span style="font-size:11px;color:#64748b;margin-left:6px;">\u25BC</span>' +
+    '</button>' +
+    '<div id="dropFiltroMotMulti" class="hidden" style="position:absolute;top:calc(100% + 4px);left:0;min-width:250px;width:100%;background:#fff;border:1px solid #cbd5e1;border-radius:8px;box-shadow:0 10px 25px rgba(15,23,42,0.15);z-index:1200;overflow:hidden;">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;font-size:11px;font-weight:700;color:#475569;">' +
+        '<span>FILTRAR MOTIVOS</span>' +
+        '<button type="button" id="btnLimparMotMulti" style="background:none;border:none;color:#2563eb;font-weight:700;cursor:pointer;font-size:11px;padding:0;">Limpar</button>' +
+      '</div>' +
+      '<div id="listaOpcoesMotMulti" style="max-height:260px;overflow-y:auto;"></div>' +
+    '</div>';
+
+  grupoMot.appendChild(wrap);
+  grupoSit.insertAdjacentElement("afterend", grupoMot);
+
+  const btnToggle = document.getElementById("btnToggleFiltroMotMulti");
+  const drop = document.getElementById("dropFiltroMotMulti");
+
+  btnToggle.addEventListener("click", (e) => {
+    e.stopPropagation();
+    document.getElementById("dropFiltroSitMulti")?.classList.add("hidden");
+    drop.classList.toggle("hidden");
+  });
+
+  drop.addEventListener("click", (e) => e.stopPropagation());
+
+  document.addEventListener("click", () => {
+    drop.classList.add("hidden");
+  });
+
+  document.getElementById("btnLimparMotMulti").addEventListener("click", () => {
+    filtroMotivosMulti.clear();
+    wrap.querySelectorAll(".chk-filtro-mot-multi").forEach(c => { c.checked = false; });
+    atualizarLabelFiltroMotivoMulti();
+    renderizarTudo();
+  });
+
+  atualizarOpcoesMultiFiltroMotivo();
+}
+
+function atualizarOpcoesMultiFiltroMotivo() {
+  const container = document.getElementById("listaOpcoesMotMulti");
+  if (!container) return;
+
+  const basePadrao = (typeof MOTIVOS_INSUCESSO_PADRAO !== "undefined" && Array.isArray(MOTIVOS_INSUCESSO_PADRAO))
+    ? MOTIVOS_INSUCESSO_PADRAO
+    : [];
+  const setMots = new Set([
+    ...basePadrao,
+    "Motivo n\u00e3o informado"
+  ]);
+  (state.pacotes || []).forEach(p => {
+    if (!isMotivoTransferido(p.motivo)) {
+      setMots.add(normalizarMotivo(p.motivo));
+    }
+  });
+
+  const lista = Array.from(setMots).filter(Boolean).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const assinatura = lista.join("||");
+  if (assinatura === listaMotivosFiltroCache) return;
+  listaMotivosFiltroCache = assinatura;
+
+  container.innerHTML = lista.map(mot => {
+    const chk = filtroMotivosMulti.has(mot) ? " checked" : "";
+    return '<label style="display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer;font-size:13px;color:#1e293b;border-bottom:1px solid #f1f5f9;">' +
+      '<input type="checkbox" class="chk-filtro-mot-multi" value="' + escaparHtml(mot) + '"' + chk + ' style="width:15px;height:15px;cursor:pointer;">' +
+      '<span>' + escaparHtml(mot) + '</span>' +
+    '</label>';
+  }).join("");
+
+  container.querySelectorAll(".chk-filtro-mot-multi").forEach(chk => {
+    chk.addEventListener("change", () => {
+      if (chk.checked) filtroMotivosMulti.add(chk.value);
+      else filtroMotivosMulti.delete(chk.value);
+      atualizarLabelFiltroMotivoMulti();
+      renderizarTudo();
+    });
+  });
+
+  atualizarLabelFiltroMotivoMulti();
+}
+
+function atualizarLabelFiltroMotivoMulti() {
+  const lbl = document.getElementById("lblFiltroMotMulti");
+  if (!lbl) return;
+  const arr = Array.from(filtroMotivosMulti);
+  if (arr.length === 0) {
+    lbl.textContent = "Todos os motivos";
+    lbl.style.fontWeight = "400";
+  } else if (arr.length === 1) {
+    lbl.textContent = arr[0];
+    lbl.style.fontWeight = "600";
+  } else {
+    lbl.textContent = arr[0] + " +" + (arr.length - 1);
+    lbl.style.fontWeight = "600";
+  }
+}
+
 function isMotivoTransferido(raw) {
   const k = (raw || "").toString().trim().toLowerCase();
   return k === "transferred" || k === "transferido" || k.includes("transferred");
@@ -801,6 +933,7 @@ function obterDadosFiltrados() {
     (!dataF || p.data_ocorrencia === dataF) &&
     (!cicloF || p.rota.includes(cicloF)) &&
     (!transpF || p.transportadora === transpF) &&
+    (filtroMotivosMulti.size === 0 || filtroMotivosMulti.has(normalizarMotivo(p.motivo))) &&
     (!buscaF || (p.id_pacote + " " + p.rota + " " + p.motorista + " " + p.placa + " " + p.motivo).toLowerCase().includes(buscaF))
   );
   const pacotesFiltrados = pacotesBaseSemSituacao.filter(p =>
@@ -858,6 +991,8 @@ function renderizarTudo() {
     renderizarTabelaTransportadoras(rotasFiltradas, pacotesFiltrados);
   }
   renderizarGridRotas(rotasFiltradas, pacotesFiltrados);
+  const tabPacEl = document.getElementById("tabelaPacotes")?.closest(".tab-panel");
+  if (tabPacEl) renderizarBannerDivergencias(tabPacEl, obterDivergenciasRotas(rotasFiltradas));
   renderizarResumoAnaliticoPacotes(pacotesBaseSemSituacao);
   renderizarTabelaPacotes(pacotesFiltrados);
   if (isUsuarioAdmin()) {
@@ -1178,8 +1313,9 @@ function contarPacotesDaRota(r, pacsDia, rotasSet) {
 function obterDivergenciasRotas(rotas) {
   if (!isUsuarioAdmin()) return [];
   const dt = document.getElementById("filtroData")?.value || obterDataHojeISO();
-  const pacsDia = state.pacotes.filter(p => p.data_ocorrencia === dt);
-  const rotasSet = new Set((rotas || []).map(r => r.rota));
+  const pacsDia = state.pacotes.filter(p => p.data_ocorrencia === dt && !isMotivoTransferido(p.motivo));
+  const rotasDiaSet = new Set(state.rotas.filter(x => x.data_leitura === dt).map(x => x.rota));
+  const rotasSet = rotasDiaSet.size > 0 ? rotasDiaSet : new Set((rotas || []).map(r => r.rota));
   const divergencias = [];
 
   (rotas || []).forEach(r => {
@@ -1198,10 +1334,17 @@ function obterDivergenciasRotas(rotas) {
         placa: r.placa || "-",
         falhasRota: falhasRotaAbertas,
         lidosPainel: ativosRota,
-        faltantes
+        faltantes,
+        semNenhumId: ativosRota === 0
       });
     }
   });
+
+  divergencias.sort((a, b) =>
+    ((b.semNenhumId ? 1 : 0) - (a.semNenhumId ? 1 : 0)) ||
+    (b.faltantes - a.faltantes) ||
+    String(a.rota || "").localeCompare(String(b.rota || ""), "pt-BR")
+  );
   return divergencias;
 }
 
@@ -1212,31 +1355,107 @@ function renderizarBannerDivergencias(containerPai, divergencias) {
     if (box) box.remove();
     return;
   }
+  const qtdSemNenhum = divergencias.filter(d => d.semNenhumId).length;
+  const critico = qtdSemNenhum > 0;
   if (!box) {
     box = document.createElement("div");
     box.className = "alerta-divergencia-ids";
-    box.style.cssText = "background:#fffbeb;border:1px solid #f59e0b;border-left:5px solid #d97706;border-radius:8px;padding:12px 14px;margin-bottom:14px;color:#78350f;";
     containerPai.insertBefore(box, containerPai.firstChild);
   }
+  box.style.cssText = critico
+    ? "background:#fef2f2;border:1px solid #f87171;border-left:5px solid #dc2626;border-radius:8px;padding:12px 14px;margin-bottom:14px;color:#7f1d1d;"
+    : "background:#fffbeb;border:1px solid #f59e0b;border-left:5px solid #d97706;border-radius:8px;padding:12px 14px;margin-bottom:14px;color:#78350f;";
+
   const totalFaltantes = divergencias.reduce((acc, d) => acc + d.faltantes, 0);
+  const iconeTopo = critico ? String.fromCodePoint(0x1F6A8) : String.fromCodePoint(0x26A0, 0xFE0F);
+  const corLinhaDiv = critico ? "#fca5a5" : "#fcd34d";
 
-  const itensHtml = divergencias.map(d =>
-    '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px dashed #fcd34d;">' +
-      '<div><strong>' + d.rota + '</strong> • ' + d.transportadora +
-      ' • Motorista: <strong>' + d.motorista + '</strong> (' + d.placa + ')' +
-      ' — <span style="color:#b45309;font-weight:700;">' + d.falhasRota + ' falhas na rota vs. ' + d.lidosPainel + ' IDs lidos (faltam ' + d.faltantes + ')</span></div>' +
-      '<button type="button" class="btn btn-yellow btn-sm" onclick="abrirModalIncluirPacote(\'' + d.rota + '\')">+ Incluir ID faltante</button>' +
-    '</div>'
-  ).join("");
+  const itensHtml = divergencias.map(d => {
+    const rotaEsc = String(d.rota || "").replace(/'/g, "\\'");
+    const txtFal = d.falhasRota === 1 ? "1 falha na rota" : (d.falhasRota + " falhas na rota");
+    const txtId = d.lidosPainel === 1 ? "1 ID lido" : (d.lidosPainel + " IDs lidos");
+    const txtFalta = d.faltantes === 1 ? "falta 1" : ("faltam " + d.faltantes);
+    const tagZero = d.semNenhumId
+      ? '<span style="display:inline-block;background:#dc2626;color:#fff;font-size:10px;font-weight:800;padding:2px 6px;border-radius:4px;margin-right:6px;">SEM ID LIDO</span>'
+      : '';
+    const corDet = d.semNenhumId ? "#b91c1c" : "#b45309";
+    const clsBtn = d.semNenhumId ? "btn btn-red btn-sm" : "btn btn-yellow btn-sm";
+    return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px dashed ' + corLinhaDiv + ';">' +
+      '<div>' + tagZero + '<strong>' + escaparHtml(d.rota) + '</strong> \u2022 ' + escaparHtml(d.transportadora) +
+      ' \u2022 Motorista: <strong>' + escaparHtml(d.motorista) + '</strong> (' + escaparHtml(d.placa) + ')' +
+      ' \u2014 <span style="color:' + corDet + ';font-weight:700;">' + txtFal + ' vs. ' + txtId + ' (' + txtFalta + ')</span></div>' +
+      '<button type="button" class="' + clsBtn + '" onclick="abrirModalIncluirPacote(\'' + rotaEsc + '\')">+ Incluir ID faltante</button>' +
+    '</div>';
+  }).join("");
 
+  const extraZero = critico ? (' \u2014 ' + qtdSemNenhum + ' rota(s) sem nenhum ID capturado!') : '';
   box.innerHTML =
-    '<div style="font-weight:700;margin-bottom:6px;">⚠️ Divergência de IDs: ' + divergencias.length + ' rota(s) com ' + totalFaltantes + ' pacote(s) não capturado(s)</div>' +
+    '<div style="font-weight:700;margin-bottom:6px;">' + iconeTopo + ' Diverg\u00eancia de IDs: ' + divergencias.length + ' rota(s) com ' + totalFaltantes + ' pacote(s) n\u00e3o capturado(s)' + extraZero + '</div>' +
     itensHtml;
 }
+
+
+function garantirControleOrdenacaoRotas() {
+  const tabela = document.getElementById("tabelaRotas");
+  if (!tabela || !tabela.parentElement) return;
+  let barra = document.getElementById("barraOrdemRotas");
+  if (!barra) {
+    barra = document.createElement("div");
+    barra.id = "barraOrdemRotas";
+    barra.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 12px;";
+    barra.innerHTML =
+      '<label for="selectOrdemRotas" style="font-size:12px;font-weight:700;color:#475569;">ORDENAR ROTAS:</label>' +
+      '<select id="selectOrdemRotas" style="padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;font-size:13px;background:#fff;">' +
+        '<option value="fal_desc">Falhas: Maior -> Menor (Padr\u00e3o)</option>' +
+        '<option value="fal_asc">Falhas: Menor -> Maior</option>' +
+        '<option value="rota_asc">Rota: A -> Z</option>' +
+        '<option value="rota_desc">Rota: Z -> A</option>' +
+        '<option value="motorista_asc">Motorista: A -> Z</option>' +
+        '<option value="motorista_desc">Motorista: Z -> A</option>' +
+        '<option value="transportadora_asc">Transportadora: A -> Z</option>' +
+        '<option value="transportadora_desc">Transportadora: Z -> A</option>' +
+        '<option value="ds_asc">DS Rota: Menor -> Maior</option>' +
+        '<option value="ds_desc">DS Rota: Maior -> Menor</option>' +
+        '<option value="pend_desc">Pendentes: Maior -> Menor</option>' +
+        '<option value="ent_desc">Entregues: Maior -> Menor</option>' +
+        '<option value="pach_asc">PAC/H: Menor -> Maior</option>' +
+        '<option value="pach_desc">PAC/H: Maior -> Menor</option>' +
+        '<option value="orh_desc">ORH: Maior -> Menor</option>' +
+        '<option value="meta_desc">Meta 08:40: Mais cr\u00edtica</option>' +
+        '<option value="sit_asc">Situa\u00e7\u00e3o: A -> Z</option>' +
+      '</select>' +
+      '<span style="font-size:11px;color:#64748b;">(Ou clique no t\u00edtulo de qualquer coluna)</span>';
+    tabela.parentElement.insertBefore(barra, tabela);
+
+    document.getElementById("selectOrdemRotas").addEventListener("change", (e) => {
+      const partes = e.target.value.split("_");
+      sortRotas = { campo: partes[0], direcao: partes[1] };
+      renderizarTudo();
+    });
+  }
+  const sel = document.getElementById("selectOrdemRotas");
+  const opc = sortRotas.campo + "_" + sortRotas.direcao;
+  if (sel && Array.from(sel.options).some(o => o.value === opc)) {
+    sel.value = opc;
+  }
+}
+
+window.ordenarRotasPor = (campo) => {
+  if (sortRotas.campo === campo) {
+    sortRotas.direcao = sortRotas.direcao === "asc" ? "desc" : "asc";
+  } else {
+    const camposAsc = ["rota", "transportadora", "motorista", "placa", "ds", "pach", "sit"];
+    sortRotas = { campo, direcao: camposAsc.includes(campo) ? "asc" : "desc" };
+  }
+  renderizarTudo();
+};
 
 function renderizarGridRotas(rotas, pacotes) {
   const isAdmin = isUsuarioAdmin();
   const tabela = document.getElementById("tabelaRotas");
+  if (!tabela) return;
+  garantirControleOrdenacaoRotas();
+
   const tbody = tabela.querySelector("tbody");
   const trHead = tabela.querySelector("thead tr");
   if (trHead && !trHead.querySelector(".th-pach")) {
@@ -1247,7 +1466,7 @@ function renderizarGridRotas(rotas, pacotes) {
     const thMetaOrh = document.createElement("th");
     thMetaOrh.className = "th-meta-orh";
     thMetaOrh.textContent = "META 08:40";
-    thMetaOrh.title = "Ritmo necessário para finalizar os pacotes pendentes dentro do ORH de 08:40h";
+    thMetaOrh.title = "Ritmo necess\u00e1rio para finalizar os pacotes pendentes dentro do ORH de 08:40h";
 
     const thDs = Array.from(trHead.children).find(x => /DS\s*ROTA/i.test(x.textContent || ""));
     if (thDs) {
@@ -1259,9 +1478,36 @@ function renderizarGridRotas(rotas, pacotes) {
     }
   }
 
+  if (trHead) {
+    Array.from(trHead.children).forEach(th => {
+      if (!th.dataset.baseLabel) th.dataset.baseLabel = th.textContent.trim();
+      const base = th.dataset.baseLabel;
+      let campo = "";
+      if (/^ROTA$/i.test(base)) campo = "rota";
+      else if (/TRANSPORTADORA/i.test(base)) campo = "transportadora";
+      else if (/MOTORISTA/i.test(base)) campo = "motorista";
+      else if (/PLACA/i.test(base)) campo = "placa";
+      else if (/ENTREGUES/i.test(base)) campo = "ent";
+      else if (/PENDENTES/i.test(base)) campo = "pend";
+      else if (/FALHAS/i.test(base)) campo = "fal";
+      else if (/META.*08:40/i.test(base)) campo = "meta";
+      else if (/OZH|ORH|STEM|TEMPO/i.test(base)) campo = "orh";
+      else if (/PAC\/H/i.test(base)) campo = "pach";
+      else if (/DS\s*ROTA/i.test(base)) campo = "ds";
+      else if (/SITUA/i.test(base)) campo = "sit";
+
+      if (campo) {
+        th.style.cursor = "pointer";
+        th.onclick = () => window.ordenarRotasPor(campo);
+        const seta = sortRotas.campo === campo ? (sortRotas.direcao === "asc" ? " \u25B2" : " \u25BC") : "";
+        th.innerText = base + seta;
+      }
+    });
+  }
+
   const dt = document.getElementById("filtroData")?.value || obterDataHojeISO();
-  const pacsDia = state.pacotes.filter(p => p.data_ocorrencia === dt);
-  let lista = rotas;
+  const pacsDia = state.pacotes.filter(p => p.data_ocorrencia === dt && !isMotivoTransferido(p.motivo));
+  let lista = [...rotas];
 
   if (lista.length === 0 && pacotes.length > 0) {
     const mapR = new Map();
@@ -1279,13 +1525,14 @@ function renderizarGridRotas(rotas, pacotes) {
     lista = Array.from(mapR.values());
   }
 
-  const rotasSet = new Set(lista.map(r => r.rota));
+  const rotasDiaSet = new Set(state.rotas.filter(x => x.data_leitura === dt).map(x => x.rota));
+  const rotasSet = rotasDiaSet.size > 0 ? rotasDiaSet : new Set(lista.map(r => r.rota));
   const divergencias = obterDivergenciasRotas(lista);
   if (tabela.parentElement) {
     renderizarBannerDivergencias(tabela.parentElement, divergencias);
   }
 
-  tbody.innerHTML = lista.map((r, idx) => {
+  const itensCalculados = lista.map(r => {
     const pacsDiaRota = contarPacotesDaRota(r, pacsDia, rotasSet);
     const idsRota = new Set(pacsDiaRota.map(p => p.id_pacote));
     const pacs = pacotes.filter(p => p.rota === r.rota || idsRota.has(p.id_pacote));
@@ -1298,25 +1545,62 @@ function renderizarGridRotas(rotas, pacotes) {
     const falhasExibidas = Math.max(falhasRotaAbertas, ativosExibidos);
     const faltantes = falhasRotaAbertas - ativosDiaRota;
 
-    const badgeDiv = (isAdmin && faltantes > 0)
-      ? ' <span style="display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;" title="Faltam ' + faltantes + ' ID(s) nesta rota">-' + faltantes + ' ID</span>'
-      : '';
-
     const metaOrh = calcularMetaOrh840(r);
     const pacH = calcularPacotesPorHora(r);
-    const pacHTxt = pacH !== null ? pacH.toFixed(1).replace(".", ",") + "/h" : "-";
-    const limiarPacH = (metaOrh.status === "ativa" && metaOrh.valor) ? metaOrh.valor : META_PAC_HORA;
-    const pacHCor = pacH === null ? "#64748b" : (pacH >= limiarPacH ? "#16a34a" : "#dc2626");
-
-    const metaOrhHtml = '<strong style="color:' + metaOrh.cor + ';">' + metaOrh.texto + '</strong>' +
-      (metaOrh.sub ? '<br><small class="text-muted" style="font-size:10px;">' + metaOrh.sub + '</small>' : '');
-
     const totalR = Number(r.total_pacotes) || 0;
     const entR = Number(r.entregues) || 0;
     const falhasNaoAbsorvidasR = Math.max(0, (Number(r.falhas) || 0) - ativosDiaRota - pendDiaRota);
     const revPendSyncR = Math.min(revDiaRota, falhasNaoAbsorvidasR);
     const entEfetR = totalR > 0 ? Math.min(totalR, entR + revPendSyncR) : (entR + revPendSyncR);
     const dsRotaVal = totalR > 0 ? Number(((entEfetR / totalR) * 100).toFixed(2)) : (Number(r.ds_rota) || 0);
+    const metaSortVal = metaOrh.status === "estourado" ? 999999 : ((metaOrh.status === "ativa" && metaOrh.valor) ? metaOrh.valor : -1);
+
+    return { r, pacs, ativosDiaRota, falhasExibidas, faltantes, metaOrh, metaSortVal, pacH, totalR, entEfetR, dsRotaVal };
+  });
+
+  const mult = sortRotas.direcao === "asc" ? 1 : -1;
+  itensCalculados.sort((a, b) => {
+    const c = sortRotas.campo;
+    if (c === "rota") return String(a.r.rota || "").localeCompare(String(b.r.rota || ""), "pt-BR") * mult;
+    if (c === "transportadora") return String(a.r.transportadora || "").localeCompare(String(b.r.transportadora || ""), "pt-BR") * mult;
+    if (c === "motorista") return String(a.r.motorista || "").localeCompare(String(b.r.motorista || ""), "pt-BR") * mult;
+    if (c === "placa") return String(a.r.placa || "").localeCompare(String(b.r.placa || ""), "pt-BR") * mult;
+    if (c === "sit") return String(a.r.situacao_operacional || "").localeCompare(String(b.r.situacao_operacional || ""), "pt-BR") * mult;
+    if (c === "ent") return (a.entEfetR - b.entEfetR) * mult;
+    if (c === "pend") return ((Number(a.r.pendentes) || 0) - (Number(b.r.pendentes) || 0)) * mult;
+    if (c === "orh") return ((Number(a.r.orh_min) || 0) - (Number(b.r.orh_min) || 0)) * mult;
+    if (c === "pach") return ((a.pacH !== null ? a.pacH : -1) - (b.pacH !== null ? b.pacH : -1)) * mult;
+    if (c === "meta") return (a.metaSortVal - b.metaSortVal) * mult;
+    if (c === "ds") {
+      const dsA = (a.totalR > 0 || a.r.ds_rota) ? a.dsRotaVal : -1;
+      const dsB = (b.totalR > 0 || b.r.ds_rota) ? b.dsRotaVal : -1;
+      return (dsA - dsB) * mult;
+    }
+    const diffFal = (a.falhasExibidas - b.falhasExibidas) * mult;
+    if (diffFal !== 0) return diffFal;
+    return ((Number(b.r.pendentes) || 0) - (Number(a.r.pendentes) || 0)) || String(a.r.rota || "").localeCompare(String(b.r.rota || ""), "pt-BR");
+  });
+
+  tbody.innerHTML = itensCalculados.map((item, idx) => {
+    const { r, pacs, ativosDiaRota, falhasExibidas, faltantes, metaOrh, pacH, totalR, entEfetR, dsRotaVal } = item;
+    const rotaEsc = String(r.rota || "").replace(/'/g, "\\'");
+    const transpEsc = String(r.transportadora || "").replace(/'/g, "\\'");
+
+    let badgeDiv = "";
+    if (isAdmin && faltantes > 0) {
+      if (ativosDiaRota === 0) {
+        badgeDiv = ' <span style="display:inline-block;background:#fee2e2;color:#991b1b;border:1px solid #f87171;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:800;" title="Nenhum ID capturado para esta rota! Inclua manualmente.">SEM ID (-' + faltantes + ')</span>';
+      } else {
+        badgeDiv = ' <span style="display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;" title="Faltam ' + faltantes + ' ID(s) nesta rota">-' + faltantes + ' ID</span>';
+      }
+    }
+
+    const pacHTxt = pacH !== null ? pacH.toFixed(1).replace(".", ",") + "/h" : "-";
+    const limiarPacH = (metaOrh.status === "ativa" && metaOrh.valor) ? metaOrh.valor : META_PAC_HORA;
+    const pacHCor = pacH === null ? "#64748b" : (pacH >= limiarPacH ? "#16a34a" : "#dc2626");
+
+    const metaOrhHtml = '<strong style="color:' + metaOrh.cor + ';">' + metaOrh.texto + '</strong>' +
+      (metaOrh.sub ? '<br><small class="text-muted" style="font-size:10px;">' + metaOrh.sub + '</small>' : '');
 
     const orhOk = r.situacao_operacional === "Finalizada" && r.orh_min > 0 && r.orh_min < META_ORH_MIN;
     const tempos = (r.ozh_min || r.orh_min)
@@ -1327,10 +1611,14 @@ function renderizarGridRotas(rotas, pacotes) {
     const amb = r.is_ambulancia
       ? '<br><span class="status-pill st-aguardando" style="font-size:10px;">AMBULANCIA</span>' : '';
 
-    const pacsCobraveis = pacs.filter(p => !["Revertido", "Não Revertido", "Pendente"].includes(p.situacao));
-    const cob = (isAdmin && pacsCobraveis.length > 0)
-      ? '<button class="btn btn-yellow btn-sm" onclick="abrirModalCobrancaRota(\'' +
-        pacsCobraveis[0].rota + '\', \'' + r.transportadora + '\')">Cobrar</button>' : "-";
+    const pacsCobraveis = pacs.filter(p => !["Revertido", "N\u00e3o Revertido", "Pendente"].includes(p.situacao));
+    let cob = "-";
+    if (isAdmin && pacsCobraveis.length > 0) {
+      const rotaCobEsc = String(pacsCobraveis[0].rota || "").replace(/'/g, "\\'");
+      cob = '<button class="btn btn-yellow btn-sm" onclick="abrirModalCobrancaRota(\'' + rotaCobEsc + '\', \'' + transpEsc + '\')">Cobrar</button>';
+    } else if (isAdmin && faltantes > 0) {
+      cob = '<button class="btn btn-red btn-sm" onclick="abrirModalIncluirPacote(\'' + rotaEsc + '\')">+ ID</button>';
+    }
 
     const rowsP = pacs.map(p =>
       '<tr><td><strong>' + p.id_pacote + '</strong></td><td>' + p.motivo + '</td>' +
@@ -1342,7 +1630,6 @@ function renderizarGridRotas(rotas, pacotes) {
       : '<table class="data-table" style="margin-top:8px; background:#fff;">' +
         '<thead><tr><th>ID Pacote</th><th>Motivo</th><th>Situacao</th><th>Acao</th></tr></thead>' +
         '<tbody>' + rowsP + '</tbody></table>';
-    const rotaEsc = String(r.rota || "").replace(/'/g, "\\'");
     const classeExp = rotasExpandidas.has(r.rota) ? "expand-row" : "expand-row hidden";
     return '<tr style="cursor:pointer;" onclick="toggleDetalhesRota(\'det_' + idx + '\', \'' + rotaEsc + '\')">' +
       '<td><strong>' + r.rota + '</strong>' + amb + '</td><td>' + r.transportadora + '</td>' +
@@ -1358,6 +1645,7 @@ function renderizarGridRotas(rotas, pacotes) {
       '<strong>Pacotes na rota ' + r.rota + ':</strong>' + sub + '</td></tr>';
   }).join("") || '<tr><td colspan="13" class="text-muted">Nenhuma rota.</td></tr>';
 }
+
 
 function escaparHtml(str) {
   return String(str ?? "")
@@ -2009,6 +2297,15 @@ function atualizarBotaoAcaoMassa() {
   btn.style.cursor = qtd > 0 ? "pointer" : "not-allowed";
 }
 
+window.ordenarPacotesPor = (campo) => {
+  if (sortPacotes.campo === campo) {
+    sortPacotes.direcao = sortPacotes.direcao === "asc" ? "desc" : "asc";
+  } else {
+    sortPacotes = { campo, direcao: (campo === "atualizado" || campo === "data") ? "desc" : "asc" };
+  }
+  renderizarTudo();
+};
+
 function renderizarTabelaPacotes(pacotes) {
   const tabela = document.getElementById("tabelaPacotes");
   if (!tabela) return;
@@ -2028,11 +2325,37 @@ function renderizarTabelaPacotes(pacotes) {
         '<div style="display:flex;align-items:center;gap:8px;">' +
           '<button type="button" id="btnAbrirTratativaMassa" class="btn btn-yellow btn-sm" disabled>Alterar Status em Massa (0)</button>' +
         '</div>' +
-        '<div style="display:flex;align-items:center;gap:8px;">' +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+          '<label for="selectOrdemPacotes" style="font-size:12px;font-weight:700;color:#475569;">ORDENAR:</label>' +
+          '<select id="selectOrdemPacotes" style="padding:5px 9px;border-radius:6px;border:1px solid #cbd5e1;font-size:12px;background:#fff;">' +
+            '<option value="atualizado_desc">Mais recentes primeiro</option>' +
+            '<option value="rota_asc">Rota: A -> Z</option>' +
+            '<option value="rota_desc">Rota: Z -> A</option>' +
+            '<option value="motorista_asc">Motorista: A -> Z</option>' +
+            '<option value="motorista_desc">Motorista: Z -> A</option>' +
+            '<option value="motivo_asc">Motivo: A -> Z</option>' +
+            '<option value="motivo_desc">Motivo: Z -> A</option>' +
+            '<option value="transp_asc">Transportadora: A -> Z</option>' +
+            '<option value="sit_asc">Situa\u00e7\u00e3o: A -> Z</option>' +
+            '<option value="data_desc">Data: Mais recente</option>' +
+            '<option value="data_asc">Data: Mais antiga</option>' +
+            '<option value="id_asc">ID Pacote: Crescente</option>' +
+            '<option value="id_desc">ID Pacote: Decrescente</option>' +
+          '</select>' +
           (isUsuarioAdmin() ? '<button type="button" class="btn btn-primary btn-sm" onclick="abrirModalIncluirPacote()">+ Incluir Pacote Manual</button>' : '') +
         '</div>';
       tabela.parentElement.insertBefore(barra, tabela);
       document.getElementById("btnAbrirTratativaMassa").addEventListener("click", abrirModalTratativaMassa);
+      document.getElementById("selectOrdemPacotes").addEventListener("change", (e) => {
+        const partes = e.target.value.split("_");
+        sortPacotes = { campo: partes[0], direcao: partes[1] };
+        renderizarTudo();
+      });
+    }
+    const selOrd = document.getElementById("selectOrdemPacotes");
+    const opc = sortPacotes.campo + "_" + sortPacotes.direcao;
+    if (selOrd && Array.from(selOrd.options).some(o => o.value === opc)) {
+      selOrd.value = opc;
     }
   }
 
@@ -2055,8 +2378,49 @@ function renderizarTabelaPacotes(pacotes) {
     });
   }
 
+  if (trHead) {
+    Array.from(trHead.children).forEach(th => {
+      if (th.classList.contains("th-chk-massa")) return;
+      if (!th.dataset.baseLabel) th.dataset.baseLabel = th.textContent.trim();
+      const base = th.dataset.baseLabel;
+      let campo = "";
+      if (/^DATA$/i.test(base)) campo = "data";
+      else if (/^ROTA$/i.test(base)) campo = "rota";
+      else if (/ID.*PACOTE/i.test(base)) campo = "id";
+      else if (/^MOTIVO$/i.test(base)) campo = "motivo";
+      else if (/MOTORISTA|PLACA/i.test(base)) campo = "motorista";
+      else if (/TRANSPORTADORA/i.test(base)) campo = "transp";
+      else if (/SITUA/i.test(base)) campo = "sit";
+
+      if (campo) {
+        th.style.cursor = "pointer";
+        th.onclick = () => window.ordenarPacotesPor(campo);
+        const seta = sortPacotes.campo === campo ? (sortPacotes.direcao === "asc" ? " \u25B2" : " \u25BC") : "";
+        th.innerText = base + seta;
+      }
+    });
+  }
+
+  const mult = sortPacotes.direcao === "asc" ? 1 : -1;
+  const pacotesOrd = [...pacotes].sort((a, b) => {
+    const c = sortPacotes.campo;
+    if (c === "data") return String(a.data_ocorrencia || "").localeCompare(String(b.data_ocorrencia || "")) * mult;
+    if (c === "rota") return String(a.rota || "").localeCompare(String(b.rota || ""), "pt-BR") * mult;
+    if (c === "motivo") return String(a.motivo || "").localeCompare(String(b.motivo || ""), "pt-BR") * mult;
+    if (c === "motorista") return String(a.motorista || "").localeCompare(String(b.motorista || ""), "pt-BR") * mult;
+    if (c === "transp") return String(a.transportadora || "").localeCompare(String(b.transportadora || ""), "pt-BR") * mult;
+    if (c === "sit") return String(a.situacao || "").localeCompare(String(b.situacao || ""), "pt-BR") * mult;
+    if (c === "id") {
+      const nA = Number(a.id_pacote);
+      const nB = Number(b.id_pacote);
+      if (!isNaN(nA) && !isNaN(nB)) return (nA - nB) * mult;
+      return String(a.id_pacote || "").localeCompare(String(b.id_pacote || "")) * mult;
+    }
+    return (new Date(a.atualizado_em || 0).getTime() - new Date(b.atualizado_em || 0).getTime()) * mult;
+  });
+
   const tbody = tabela.querySelector("tbody");
-  tbody.innerHTML = pacotes.map(p => {
+  tbody.innerHTML = pacotesOrd.map(p => {
     const marcado = pacotesSelecionadosMassa.has(p.id_pacote) ? " checked" : "";
     return '<tr>' +
       '<td style="text-align:center;" onclick="event.stopPropagation()">' +
@@ -2079,7 +2443,7 @@ function renderizarTabelaPacotes(pacotes) {
       else pacotesSelecionadosMassa.delete(chk.dataset.id);
       const chkTodos = document.getElementById("chkTodosPacotesMassa");
       if (chkTodos) {
-        chkTodos.checked = pacotes.length > 0 && pacotes.every(p => pacotesSelecionadosMassa.has(p.id_pacote));
+        chkTodos.checked = pacotesOrd.length > 0 && pacotesOrd.every(p => pacotesSelecionadosMassa.has(p.id_pacote));
       }
       atualizarBotaoAcaoMassa();
     });
@@ -2087,10 +2451,11 @@ function renderizarTabelaPacotes(pacotes) {
 
   const chkTodos = document.getElementById("chkTodosPacotesMassa");
   if (chkTodos) {
-    chkTodos.checked = pacotes.length > 0 && pacotes.every(p => pacotesSelecionadosMassa.has(p.id_pacote));
+    chkTodos.checked = pacotesOrd.length > 0 && pacotesOrd.every(p => pacotesSelecionadosMassa.has(p.id_pacote));
   }
   atualizarBotaoAcaoMassa();
 }
+
 
 function calcularResumoRotaParaMensagem(infoRota, pacsDiaRota) {
   if (!infoRota || !infoRota.rota) {
@@ -3096,6 +3461,7 @@ function gerarTextoReportHoraHora() {
 
 function configurarEventosUI() {
   inicializarMultiFiltroSituacao();
+  inicializarMultiFiltroMotivo();
   const obsIndiv = document.getElementById("tratObservacoes");
   if (obsIndiv) obsIndiv.removeAttribute("required");
 
