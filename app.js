@@ -261,8 +261,9 @@ async function sincronizarBaseTesteCSV() {
     const hist = [];
     pacotesPlanilha.forEach(p => {
       if (!mapEx[p.id_pacote]) {
-        novos.push({ id_pacote: p.id_pacote, data_ocorrencia: p.data_ocorrencia, rota: p.rota, ordem: "-", motivo: p.motivo, motorista: p.motorista, placa: p.placa, transportadora: p.transportadora, situacao: "Nova falha" });
-        hist.push({ id_pacote: p.id_pacote, rota: p.rota, transportadora: p.transportadora, evento: "Nova falha identificada", situacao_anterior: "-", situacao_nova: "Nova falha", funcionario_responsavel: "Sync Automatico", observacoes: "Motivo: " + p.motivo });
+        const motCsvLimpo = isMotivoTransferido(p.motivo) ? p.motivo : normalizarMotivo(p.motivo);
+        novos.push({ id_pacote: p.id_pacote, data_ocorrencia: p.data_ocorrencia, rota: p.rota, ordem: "-", motivo: motCsvLimpo, motorista: p.motorista, placa: p.placa, transportadora: p.transportadora, situacao: "Nova falha" });
+        hist.push({ id_pacote: p.id_pacote, rota: p.rota, transportadora: p.transportadora, evento: "Nova falha identificada", situacao_anterior: "-", situacao_nova: "Nova falha", funcionario_responsavel: "Sync Automatico", observacoes: "Motivo: " + motCsvLimpo });
       }
     });
     if (novos.length > 0) {
@@ -641,10 +642,9 @@ function popularSelectsTransportadoras() {
   if (!isAdmin) {
     selFiltro.innerHTML = '<option value="' + transpUser + '">' + transpUser + '</option>';
     selFiltro.value = transpUser;
-    const justs = (state.parametros.JUSTIFICATIVAS_NAO_REVERTIDO ||
-      "Cliente nao localizado|Cliente recusou|Endereco incorreto|Area de risco|Prazo expirado|Outro motivo").split("|");
-    document.getElementById("tratJustificativa").innerHTML =
-      justs.map(j => '<option value="' + j.trim() + '">' + j.trim() + '</option>').join("");
+    const justs = obterListaJustificativasNaoRevertido();
+  document.getElementById("tratJustificativa").innerHTML =
+    justs.map(j => '<option value="' + escaparHtml(j) + '">' + escaparHtml(j) + '</option>').join("");
     return;
   }
 
@@ -670,10 +670,9 @@ function popularSelectsTransportadoras() {
   });
   selFiltro.value = valorAtual;
 
-  const justs = (state.parametros.JUSTIFICATIVAS_NAO_REVERTIDO ||
-    "Cliente nao localizado|Cliente recusou|Endereco incorreto|Area de risco|Prazo expirado|Outro motivo").split("|");
+  const justs = obterListaJustificativasNaoRevertido();
   document.getElementById("tratJustificativa").innerHTML =
-    justs.map(j => '<option value="' + j.trim() + '">' + j.trim() + '</option>').join("");
+    justs.map(j => '<option value="' + escaparHtml(j) + '">' + escaparHtml(j) + '</option>').join("");
 }
 
 function inicializarMultiFiltroSituacao() {
@@ -827,18 +826,8 @@ function atualizarOpcoesMultiFiltroMotivo() {
   const container = document.getElementById("listaOpcoesMotMulti");
   if (!container) return;
 
-  const basePadrao = (typeof MOTIVOS_INSUCESSO_PADRAO !== "undefined" && Array.isArray(MOTIVOS_INSUCESSO_PADRAO))
-    ? MOTIVOS_INSUCESSO_PADRAO
-    : [];
-  const setMots = new Set([
-    ...basePadrao,
-    "Motivo n\u00e3o informado"
-  ]);
-  (state.pacotes || []).forEach(p => {
-    if (!isMotivoTransferido(p.motivo)) {
-      setMots.add(normalizarMotivo(p.motivo));
-    }
-  });
+  const basePadrao = MOTIVOS_INSUCESSO_PADRAO;
+  const setMots = new Set([...basePadrao, "Motivo n\u00e3o informado"]);
 
   const lista = Array.from(setMots).filter(Boolean).sort((a, b) => a.localeCompare(b, "pt-BR"));
   const assinatura = lista.join("||");
@@ -865,6 +854,7 @@ function atualizarOpcoesMultiFiltroMotivo() {
   atualizarLabelFiltroMotivoMulti();
 }
 
+
 function atualizarLabelFiltroMotivoMulti() {
   const lbl = document.getElementById("lblFiltroMotMulti");
   if (!lbl) return;
@@ -888,25 +878,45 @@ function isMotivoTransferido(raw) {
 
 function normalizarMotivo(raw) {
   const k = (raw || "").toString().trim().toLowerCase();
-  if (!k || k === "motivo não informado" || k === "motivo nao informado" || k === "null" || k === "-") return "Motivo não informado";
-  if (k.includes("estabelecimento fechado") || k.includes("comércio fechado") || k.includes("comercio fechado")) return "Comércio fechado";
-  if (k.includes("ninguém no endereço") || k.includes("ninguem no endereco") || k.includes("comprador ausente")) return "Comprador ausente";
-  if (k.includes("área inacessível") || k.includes("area inacessivel")) return "Área inacessível";
+  if (!k || k === "motivo n\u00e3o informado" || k === "motivo nao informado" || k === "null" || k === "-") return "Motivo n\u00e3o informado";
+  const exato = MOTIVOS_INSUCESSO_PADRAO.find(m => m.toLowerCase() === k);
+  if (exato) return exato;
+  if (k.includes("estabelecimento fechado") || k.includes("com\u00e9rcio fechado") || k.includes("comercio fechado")) return "Com\u00e9rcio fechado";
+  if (k.includes("ningu\u00e9m no endere\u00e7o") || k.includes("ninguem no endereco") || k.includes("comprador ausente")) return "Comprador ausente";
+  if (k.includes("\u00e1rea inacess\u00edvel") || k.includes("area inacessivel")) return "\u00c1rea inacess\u00edvel";
   if (k.includes("buyer_moved") || k.includes("mudou")) return "Comprador mudou-se";
   if (k.includes("recusado")) return "Recusado pelo comprador";
-  if (k.includes("outra área") || k.includes("outra area")) return "Pacote de outra área";
-  if (k.includes("não visitado") || k.includes("nao visitado")) return "Não visitado";
+  if (k.includes("outra \u00e1rea") || k.includes("outra area")) return "Pacote de outra \u00e1rea";
+  if (k.includes("n\u00e3o visitado") || k.includes("nao visitado")) return "N\u00e3o visitado";
   if (k.includes("palavra-chave") || k.includes("palavra chave")) return "Palavra-chave incorreta";
-  if (k.includes("faltam dados") || k.includes("endereço incorreto") || k.includes("endereco incorreto")) return "Endereço incorreto";
+  if (k.includes("faltam dados")) return "Faltam dados do endere\u00e7o";
+  if (k.includes("endere\u00e7o incorreto") || k.includes("endereco incorreto")) return "Endere\u00e7o incorreto";
   if (k.includes("perdido") || k === "faltante") return "Faltante";
   if (k.includes("damaged") || k.includes("avariado")) return "Pacote avariado";
   if (k.includes("tentativa de roubo") || k.includes("roubo")) return "Tentativa de roubo";
-  if (k.includes("boletim de ocorrência") || k.includes("boletim de ocorrencia") || k === "b.o" || k === "bo") return "Aguardando Boletim de Ocorrência";
+  if (k.includes("boletim de ocorr\u00eancia") || k.includes("boletim de ocorrencia") || k === "b.o" || k === "bo") return "Aguardando Boletim de Ocorr\u00eancia";
   if (k.includes("sinistro")) return "Sinistro";
   if (k.includes("acidente")) return "Acidente";
   if (k.includes("blocked") || k.includes("fraude")) return "Fraude";
-  return raw.toString().trim();
+  return "Motivo n\u00e3o informado";
 }
+
+function obterListaJustificativasNaoRevertido() {
+  const rawParam = state.parametros.JUSTIFICATIVAS_NAO_REVERTIDO ||
+    "Cliente nao localizado|Cliente recusou|Endereco incorreto|Area de risco|Prazo expirado|Outro motivo";
+  const baseParam = rawParam.split("|").map(j => j.trim()).filter(Boolean);
+  const vistos = new Set();
+  const lista = [];
+  [...MOTIVOS_INSUCESSO_PADRAO, ...baseParam].forEach(item => {
+    const chave = item.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+    if (!vistos.has(chave)) {
+      vistos.add(chave);
+      lista.push(item);
+    }
+  });
+  return lista;
+}
+
 
 function obterDadosFiltrados() {
   state.pacotes.forEach(p => {
@@ -2744,7 +2754,7 @@ window.abrirModalTratativa = (idPacote) => {
     "<strong>Pacote:</strong> " + p.id_pacote + " | <strong>Rota:</strong> " + p.rota +
     "<br><strong>Motorista:</strong> " + (p.motorista || "-") + " | <strong>Placa:</strong> " + (p.placa || "-") +
     "<br><strong>Transportadora:</strong> " + p.transportadora +
-    " | <strong>Situacao:</strong> " + p.situacao;
+    " | <strong>Situacao:</strong> " + p.situacao + "<br><strong>Motivo:</strong> " + escaparHtml(normalizarMotivo(p.motivo));
   document.getElementById("tratObservacoes").value = "";
 
   const statusInicial = (p.situacao && p.situacao !== "Nova falha" && Array.from(selSit.options).some(o => o.value === p.situacao))
@@ -2839,20 +2849,42 @@ window.abrirModalTratativa = (idPacote) => {
     document.getElementById("tratEditTransp").value = p.transportadora || "";
   }
 
+  const motAtualNorm = normalizarMotivo(p.motivo);
+  const isSemMotivo = motAtualNorm === "Motivo n\u00e3o informado";
   let grp = document.getElementById("grupoMotivoReal");
   if (!grp) {
     grp = document.createElement("div");
     grp.id = "grupoMotivoReal";
     grp.className = "form-group";
-    grp.style.cssText = "background:#fef3c7;border:1px solid #f59e0b;padding:10px;border-radius:8px;margin-bottom:10px;";
     const opts = MOTIVOS_INSUCESSO_PADRAO
-      .map(m => '<option value="' + m + '">' + m + '</option>').join("");
-    grp.innerHTML = '<label style="color:#92400e;font-weight:700;">Motivo Real (Obrigatório para Motivo não informado)</label>' +
-      '<select id="tratMotivoReal" class="form-control"><option value="">-- Selecione o motivo real --</option>' + opts + '</select>';
+      .map(m => '<option value="' + escaparHtml(m) + '">' + escaparHtml(m) + '</option>').join("");
+    grp.innerHTML = '<label id="lblTratMotivoReal"></label>' +
+      '<select id="tratMotivoReal" class="form-control"><option value="">-- Selecione o motivo oficial --</option>' + opts + '</select>';
     form.insertBefore(grp, form.querySelector(".form-group"));
   }
-  grp.classList.toggle("hidden", normalizarMotivo(p.motivo) !== "Motivo não informado");
-  document.getElementById("tratMotivoReal").value = "";
+  grp.classList.remove("hidden");
+  const lblMotReal = document.getElementById("lblTratMotivoReal");
+  if (isSemMotivo) {
+    grp.style.cssText = "background:#fef3c7;border:1px solid #f59e0b;padding:10px;border-radius:8px;margin-bottom:10px;";
+    if (lblMotReal) {
+      lblMotReal.style.cssText = "color:#92400e;font-weight:700;";
+      lblMotReal.textContent = "Motivo do Insucesso (Obrigat\u00f3rio \u2014 motivo n\u00e3o identificado)";
+    }
+    document.getElementById("tratMotivoReal").value = "";
+  } else {
+    grp.style.cssText = "background:#f8fafc;border:1px solid #cbd5e1;padding:10px;border-radius:8px;margin-bottom:10px;";
+    if (lblMotReal) {
+      lblMotReal.style.cssText = "color:#334155;font-weight:700;";
+      lblMotReal.textContent = "Motivo do Insucesso (altere se necess\u00e1rio)";
+    }
+    document.getElementById("tratMotivoReal").value = MOTIVOS_INSUCESSO_PADRAO.includes(motAtualNorm) ? motAtualNorm : "";
+  }
+  const selJustIndiv = document.getElementById("tratJustificativa");
+  if (selJustIndiv) {
+    selJustIndiv.innerHTML = obterListaJustificativasNaoRevertido()
+      .map(j => '<option value="' + escaparHtml(j) + '">' + escaparHtml(j) + '</option>').join("");
+  }
+
 
   document.getElementById("modalTratativa").classList.remove("hidden");
 };
@@ -2867,19 +2899,14 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
   const idPacote = document.getElementById("tratPacoteId").value;
   const pacOrig = state.pacotes.find(item => item.id_pacote === idPacote) || {};
 
-  const grp = document.getElementById("grupoMotivoReal");
-  if (grp && !grp.classList.contains("hidden")) {
-    const novoMot = document.getElementById("tratMotivoReal").value;
-    if (!novoMot) {
-      alert("Selecione o Motivo Real do insucesso antes de salvar!");
-      return;
-    }
-    const { error: errMot } = await supabaseClient.from("pacotes").update({ motivo: novoMot }).eq("id_pacote", idPacote);
-    if (errMot) {
-      alert("Erro ao atualizar motivo: " + errMot.message);
-      return;
-    }
+  const motivoAnteriorNorm = normalizarMotivo(pacOrig.motivo);
+  const selMotReal = document.getElementById("tratMotivoReal");
+  const novoMot = selMotReal ? selMotReal.value : "";
+  if (!novoMot || !MOTIVOS_INSUCESSO_PADRAO.includes(novoMot)) {
+    alert("Selecione um dos 17 motivos oficiais de insucesso antes de salvar!");
+    return;
   }
+  const houveAlteracaoMotivo = novoMot !== motivoAnteriorNorm;
 
   const isAdmin = isUsuarioAdmin();
   let rotaFinal = document.getElementById("tratRota").value;
@@ -2915,19 +2942,26 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
   const sitAnterior = document.getElementById("tratSituacaoAnterior").value;
   const sitSolicitada = document.getElementById("tratNovaSituacao").value;
   const observacoes = document.getElementById("tratObservacoes").value.trim();
-  const justificativa = sitSolicitada === "Não Revertido" ? document.getElementById("tratJustificativa").value : null;
+  const justificativa = sitSolicitada === "N\u00e3o Revertido" ? document.getElementById("tratJustificativa").value : null;
 
-  const isNaoRev = sitSolicitada === "Não Revertido";
+  const isNaoRev = sitSolicitada === "N\u00e3o Revertido";
   if (isNaoRev && observacoes.length < 10) {
-    alert("Para Não Revertido, escreva uma observação com pelo menos 10 caracteres.");
+    alert("Para N\u00e3o Revertido, escreva uma observa\u00e7\u00e3o com pelo menos 10 caracteres.");
     return;
   }
 
+  const tagMotivoObs = houveAlteracaoMotivo
+    ? " [Motivo alterado: " + motivoAnteriorNorm + " -> " + novoMot + "]"
+    : "";
   const tagTransfObs = houveTransferenciaDriver
     ? " [Transferido: " + (pacOrig.rota || "-") + " / " + (pacOrig.motorista || "-") + " (" + (pacOrig.placa || "-") + ") -> " + rotaFinal + " / " + (motoristaFinal || "-") + " (" + (placaFinal || "-") + ")]"
     : "";
-  const obsBase = observacoes || (houveTransferenciaDriver ? "Motorista/rota atualizado pela gestao" : ("Status atualizado para " + sitSolicitada));
-  const obsRegistro = obsBase + tagTransfObs;
+  const obsBase = observacoes || (
+    houveTransferenciaDriver
+      ? "Motorista/rota atualizado pela gestao"
+      : (houveAlteracaoMotivo ? ("Motivo atualizado para " + novoMot) : ("Status atualizado para " + sitSolicitada))
+  );
+  const obsRegistro = obsBase + tagMotivoObs + tagTransfObs;
 
   let sitFinal = sitAnterior;
   const camposUpdatePacote = { atualizado_em: new Date().toISOString() };
@@ -2936,6 +2970,11 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
   if (!isNaoRev || isAdmin) {
     sitFinal = sitSolicitada;
     camposUpdatePacote.situacao = sitFinal;
+    precisaUpdatePacote = true;
+  }
+
+  if (houveAlteracaoMotivo) {
+    camposUpdatePacote.motivo = novoMot;
     precisaUpdatePacote = true;
   }
 
@@ -2966,7 +3005,7 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
     observacoes_detalhadas: obsRegistro,
     funcionario_responsavel: currentProfile.nome_completo,
     criado_por_uid: currentUser.id,
-    situacao_aprovacao: isNaoRev ? (isAdmin ? "Aprovada" : "Aguardando aprovação") : "N/A",
+    situacao_aprovacao: isNaoRev ? (isAdmin ? "Aprovada" : "Aguardando aprova\u00e7\u00e3o") : "N/A",
     responsavel_decisao_gestao: (isNaoRev && isAdmin) ? currentProfile.nome_completo : null,
     data_hora_decisao: (isNaoRev && isAdmin) ? new Date().toISOString() : null
   });
@@ -2975,9 +3014,10 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
     return;
   }
 
-  const eventoHist = isNaoRev && !isAdmin
-    ? "Solicitacao Nao Revertido"
-    : (houveTransferenciaDriver ? "Transferencia de motorista/rota" : "Atualizacao tratativa");
+  let eventoHist = "Atualizacao tratativa";
+  if (isNaoRev && !isAdmin) eventoHist = "Solicitacao Nao Revertido";
+  else if (houveTransferenciaDriver) eventoHist = "Transferencia de motorista/rota";
+  else if (houveAlteracaoMotivo) eventoHist = "Alteracao de motivo/tratativa";
 
   await supabaseClient.from("historico").insert({
     id_pacote: idPacote,
@@ -2992,12 +3032,14 @@ document.getElementById("formTratativa").addEventListener("submit", async (e) =>
   });
   fecharModal("modalTratativa");
   await carregarTodosDados();
-  alert(
-    isNaoRev && !isAdmin
-      ? "Solicitacao de Nao Revertido enviada para aprovacao da Gestao SRJ15!"
-      : (houveTransferenciaDriver ? "Pacote transferido para " + (motoristaFinal || rotaFinal) + " e tratativa salva!" : "Tratativa registrada!")
-  );
+
+  let msgFinal = "Tratativa registrada!";
+  if (isNaoRev && !isAdmin) msgFinal = "Solicitacao de Nao Revertido enviada para aprovacao da Gestao SRJ15!";
+  else if (houveTransferenciaDriver) msgFinal = "Pacote transferido para " + (motoristaFinal || rotaFinal) + " e tratativa salva!";
+  else if (houveAlteracaoMotivo) msgFinal = "Motivo alterado para '" + novoMot + "' e tratativa registrada!";
+  alert(msgFinal);
 });
+
 
 function abrirModalTratativaMassa() {
   const selecionados = state.pacotes.filter(p => pacotesSelecionadosMassa.has(p.id_pacote));
@@ -3179,10 +3221,9 @@ function abrirModalTratativaMassa() {
   document.getElementById("massaGrupoMotivoReal").classList.toggle("hidden", !temSemMotivo);
   document.getElementById("massaMotivoReal").value = "";
 
-  const justs = (state.parametros.JUSTIFICATIVAS_NAO_REVERTIDO ||
-    "Cliente nao localizado|Cliente recusou|Endereco incorreto|Area de risco|Prazo expirado|Outro motivo").split("|");
+  const justs = obterListaJustificativasNaoRevertido();
   document.getElementById("massaJustificativa").innerHTML =
-    justs.map(j => '<option value="' + j.trim() + '">' + j.trim() + '</option>').join("");
+    justs.map(j => '<option value="' + escaparHtml(j) + '">' + escaparHtml(j) + '</option>').join("");
 
   const selMassa = document.getElementById("massaNovaSituacao");
   selMassa.value = "Em tratativa";
@@ -3631,8 +3672,8 @@ window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
         alert("Informe a Rota e o ID do Pacote.");
         return;
       }
-      if (!motivo || motivo === "__OUTRO__") {
-        alert("Informe o Motivo do Insucesso.");
+      if (!motivo || !MOTIVOS_INSUCESSO_PADRAO.includes(motivo)) {
+        alert("Selecione um dos 17 motivos oficiais de insucesso.");
         return;
       }
 
@@ -3728,11 +3769,8 @@ window.abrirModalIncluirPacote = (rotaPreSelecionada) => {
   }
 
   const selMot = document.getElementById("incMotivoSelect");
-  const dinamicos = (state.pacotes || []).map(p => String(p.motivo || "").trim()).filter(m => m && !isMotivoTransferido(m));
-  const todosMotivos = Array.from(new Set([...MOTIVOS_INSUCESSO_PADRAO, ...dinamicos]));
-  selMot.innerHTML =
-    todosMotivos.map(m => '<option value="' + m.replace(/"/g, "&quot;") + '">' + m + '</option>').join("") +
-    '<option id="optMotivoCustom" value="__OUTRO__">Outro motivo (digitar)...</option>';
+  selMot.innerHTML = MOTIVOS_INSUCESSO_PADRAO
+    .map(m => '<option value="' + escaparHtml(m) + '">' + escaparHtml(m) + '</option>').join("");
   const customInp = document.getElementById("incMotivoCustom");
   if (customInp) {
     customInp.value = "";
