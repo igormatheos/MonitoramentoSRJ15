@@ -577,9 +577,11 @@ async function carregarTodosDados() {
     const isAdmin = isUsuarioAdmin();
     const transpUser = obterTransportadoraUsuario();
 
-    const qRotas = isAdmin
-      ? supabaseClient.from("rotas").select("*").order("falhas", { ascending: false })
-      : supabaseClient.from("rotas").select("*").eq("transportadora", transpUser).order("falhas", { ascending: false });
+    const dataFiltroCarregar = document.getElementById("filtroData")?.value || "";
+    let qRotas = supabaseClient.from("rotas").select("*");
+    if (!isAdmin) qRotas = qRotas.eq("transportadora", transpUser);
+    if (dataFiltroCarregar) qRotas = qRotas.eq("data_leitura", dataFiltroCarregar);
+    qRotas = qRotas.order("falhas", { ascending: false });
 
     const qPacotes = isAdmin
       ? supabaseClient.from("pacotes").select("*").order("atualizado_em", { ascending: false })
@@ -3516,6 +3518,9 @@ function configurarEventosUI() {
   });
   ["filtroData", "filtroCiclo", "filtroTransportadora", "filtroSituacao", "filtroBusca"]
     .forEach(id => document.getElementById(id)?.addEventListener("input", renderizarTudo));
+  document.getElementById("filtroData")?.addEventListener("change", () => {
+    if (currentProfile) carregarTodosDados();
+  });
 
   const btnLimpar = document.getElementById("btnLimparFiltros");
   btnLimpar.addEventListener("click", () => {
@@ -4330,7 +4335,7 @@ function obterDataHojeISO() {
 function normalizarTransportadora(n) {
   if (!n) return "Nao identificada";
   const k = n.trim().toLowerCase();
-  if (k.includes("deluna")) return "Deluna";
+  if (k.includes("deluna") || /^del(u(n)?)?(\.\.\.|\u2026)$/.test(k)) return "Deluna";
   if (k.includes("decargo")) return "Decargo";
   if (k.includes("eco express")) return "Eco Express";
   if (k.includes("on time")) return "On Time Serviços";
