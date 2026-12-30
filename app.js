@@ -577,7 +577,7 @@ async function carregarTodosDados() {
     const isAdmin = isUsuarioAdmin();
     const transpUser = obterTransportadoraUsuario();
 
-    const dataFiltroCarregar = document.getElementById("filtroData")?.value || "";
+    const dataFiltroCarregar = document.getElementById("filtroData")?.value || obterDataHojeISO();
     let qRotas = supabaseClient.from("rotas").select("*");
     if (!isAdmin) qRotas = qRotas.eq("transportadora", transpUser);
     if (dataFiltroCarregar) qRotas = qRotas.eq("data_leitura", dataFiltroCarregar);
